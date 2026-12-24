@@ -333,6 +333,8 @@ typedef struct remote_server_data_s
 typedef struct pocl_remote_event_data_s
 {
   pocl_cond_t event_cond;
+  /* The server has the command. */
+  int sent;
 } pocl_remote_event_data_t;
 
 typedef struct remote_queue_data_s

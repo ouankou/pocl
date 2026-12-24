@@ -429,7 +429,8 @@ pocl_remote_update_event (cl_device_id device, cl_event event)
       event->time_submit = ts;
       break;
     case CL_RUNNING:
-      event->time_start = ts;
+      if (event->time_end == 0)
+        event->time_start = ts;
       break;
     // this is set AFTER finish_running_cmd, so don't overwrite it
     case CL_COMPLETE:
@@ -1635,6 +1636,18 @@ pocl_remote_flush (cl_device_id device, cl_command_queue cq)
   // TODO later...
 }
 
+/**
+ * Sets a command that the server has to running if nothing stops it from
+ * starting there. The event must be locked.
+ */
+static void
+update_sent_command (cl_event event)
+{
+  pocl_remote_event_data_t *e_d = (pocl_remote_event_data_t *)event->data;
+  if (event->status == CL_SUBMITTED && e_d->sent && event->wait_list == NULL)
+    pocl_update_event_running_unlocked (event);
+}
+
 void
 pocl_remote_notify (cl_device_id device, cl_event event, cl_event finished)
 {
@@ -1685,6 +1698,8 @@ pocl_remote_notify (cl_device_id device, cl_event event, cl_event finished)
             event->id);
         }
     }
+  else
+    update_sent_command (event);
 
   return;
 }
@@ -2836,7 +2851,10 @@ remote_start_command (remote_device_data_t *d, _cl_command_node *node)
       node->state = POCL_COMMAND_FAILED;
       goto EARLY_FINISH;
     }
-  pocl_update_event_running (event);
+  POCL_LOCK_OBJ (event);
+  ((pocl_remote_event_data_t *)event->data)->sent = 1;
+  update_sent_command (event);
+  POCL_UNLOCK_OBJ (event);
 
   switch (node->type)
     {
@@ -3152,6 +3170,11 @@ pocl_remote_driver_pthread (void *cldev)
           const char *cstr = pocl_command_to_str (finished->type);
           char msg[128] = "Event ";
           strcat (msg, cstr);
+
+          POCL_LOCK_OBJ (event);
+          if (event->status == CL_SUBMITTED)
+            pocl_update_event_running_unlocked (event);
+          POCL_UNLOCK_OBJ (event);
 
           /* update event status */
           if (finished->state == POCL_COMMAND_READY)
