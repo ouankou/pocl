@@ -115,9 +115,11 @@ void RequestQueueThread::readThread() {
         IncomingRequest = nullptr;
         InboundConnection.reset();
         VirtualContext->connectionLost();
-        continue;
+        break;
       }
     }
+    if (IncomingRequest == nullptr)
+      continue;
 
     l.unlock();
 
