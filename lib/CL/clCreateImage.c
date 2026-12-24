@@ -21,6 +21,7 @@
    THE SOFTWARE.
 */
 
+#include "devices/devices.h"
 #include "pocl_cl.h"
 #include "pocl_image_util.h"
 #include "pocl_shared.h"
@@ -252,6 +253,12 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
         mem = (cl_mem) calloc (1, sizeof (struct _cl_mem));
         POCL_GOTO_ERROR_COND ((mem == NULL), CL_OUT_OF_HOST_MEMORY);
         POCL_INIT_OBJECT (mem, context);
+
+        /* For devices that need an object of their own for the image */
+        mem->device_ptrs = (pocl_mem_identifier *)calloc (
+          POCL_ATOMIC_LOAD (pocl_num_devices), sizeof (pocl_mem_identifier));
+        POCL_GOTO_ERROR_COND ((mem->device_ptrs == NULL),
+                              CL_OUT_OF_HOST_MEMORY);
 
         cl_mem b = image_desc->buffer;
         mem->is_image = CL_TRUE;

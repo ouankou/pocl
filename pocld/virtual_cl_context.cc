@@ -1108,9 +1108,10 @@ void VirtualCLContext::CreateImage(Request *req, Reply *rep) {
   CreateImageMsg_t &m = req->Body.m.create_image;
 
   TP_CREATE_IMAGE(req->Body.msg_id, req->Body.client_did, id);
-  FOR_EACH_CONTEXT_DO(createImage(
-      id, m.flags, m.channel_order, m.channel_data_type, m.type, m.width,
-      m.height, m.depth, m.array_size, m.row_pitch, m.slice_pitch));
+  FOR_EACH_CONTEXT_DO(createImage(id, m.flags, m.channel_order,
+                                  m.channel_data_type, m.type, m.width,
+                                  m.height, m.depth, m.array_size, m.row_pitch,
+                                  m.slice_pitch, m.buffer_id));
   TP_CREATE_IMAGE(req->Body.msg_id, req->Body.client_did, id);
 
   FOR_EACH_CONTEXT_UNDO(freeImage(id));

@@ -97,6 +97,16 @@ POname(clReleaseMemObject)(cl_mem memobj) CL_API_SUFFIX__VERSION_1_0
           cl_mem b = memobj->buffer;
           cl_context c = b->context;
           assert (b);
+          for (i = 0; i < c->num_devices; ++i)
+            {
+              dev = c->devices[i];
+              if (memobj->device_ptrs[dev->global_mem_id].mem_ptr == NULL)
+                continue;
+              if (*(dev->available) != CL_FALSE)
+                dev->ops->free (dev, memobj);
+              memobj->device_ptrs[dev->global_mem_id].mem_ptr = NULL;
+            }
+          POCL_MEM_FREE (memobj->device_ptrs);
           /* there is a retain on both the parent and the context */
           err = POname (clReleaseMemObject) (b);
           assert (err == CL_SUCCESS);

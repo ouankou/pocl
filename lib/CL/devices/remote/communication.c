@@ -3358,6 +3358,8 @@ pocl_network_create_image (remote_device_data_t *ddata, cl_mem image)
   nc.request.m.create_image.type = image->type;
   nc.request.m.create_image.row_pitch = image->image_row_pitch;
   nc.request.m.create_image.slice_pitch = image->image_slice_pitch;
+  nc.request.m.create_image.buffer_id
+    = image->buffer ? (uint32_t)image->buffer->id : 0;
 
   SEND_REQ_FAST;
 

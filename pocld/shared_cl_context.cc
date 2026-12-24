@@ -280,7 +280,8 @@ public:
                           // desc
                           uint32_t type, uint32_t width, uint32_t height,
                           uint32_t depth, uint32_t array_size,
-                          uint32_t row_pitch, uint32_t slice_pitch) override;
+                          uint32_t row_pitch, uint32_t slice_pitch,
+                          uint32_t buffer_id) override;
 
   virtual int freeImage(uint32_t image_id) override;
 
@@ -1236,6 +1237,10 @@ int SharedCLContext::getDeviceInfo(uint32_t device_id, DeviceInfo_t &i,
     temp_context.getSupportedImageFormats(CL_MEM_READ_ONLY,
                                           CL_MEM_OBJECT_IMAGE3D, &formats);
     appendImageFormats(i, 4, CL_MEM_OBJECT_IMAGE3D, formats);
+
+    temp_context.getSupportedImageFormats(
+        CL_MEM_READ_ONLY, CL_MEM_OBJECT_IMAGE1D_BUFFER, &formats);
+    appendImageFormats(i, 5, CL_MEM_OBJECT_IMAGE1D_BUFFER, formats);
   } else {
     POCL_MSG_PRINT_GENERAL("P %u Get Device %" PRIu32 " NO IMAGES\n", plat_id,
                            device_id);
@@ -2518,7 +2523,8 @@ int SharedCLContext::createImage(uint32_t image_id, uint32_t flags,
                                  // desc
                                  uint32_t type, uint32_t width, uint32_t height,
                                  uint32_t depth, uint32_t array_size,
-                                 uint32_t row_pitch, uint32_t slice_pitch) {
+                                 uint32_t row_pitch, uint32_t slice_pitch,
+                                 uint32_t buffer_id) {
 
   CHECK_IMAGE_SUPPORT();
   flags = flags & (cl_bitfield)(~(CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR));
@@ -2544,9 +2550,14 @@ int SharedCLContext::createImage(uint32_t image_id, uint32_t flags,
                                           img_format, array_size, width,
                                           row_pitch, nullptr, &err));
     break;
-    //      case CL_MEM_OBJECT_IMAGE1D_BUFFER:
-    //        img = clImagePtr(new cl::Image1DBuffer(ContextWithAllDevices,
-    //        flags, img_format, width, nullptr, &err)); break;
+  case CL_MEM_OBJECT_IMAGE1D_BUFFER: {
+    cl::Buffer *buffer = findBuffer(buffer_id);
+    if (buffer == nullptr)
+      return CL_INVALID_MEM_OBJECT;
+    img = clImagePtr(new cl::Image1DBuffer(ContextWithAllDevices, flags,
+                                           img_format, width, *buffer, &err));
+    break;
+  }
   case CL_MEM_OBJECT_IMAGE2D:
     img = clImagePtr(new cl::Image2D(ContextWithAllDevices, flags, img_format,
                                      width, height, 0, nullptr, &err));

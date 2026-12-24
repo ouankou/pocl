@@ -116,7 +116,8 @@ public:
                           // desc
                           uint32_t type, uint32_t width, uint32_t height,
                           uint32_t depth, uint32_t array_size,
-                          uint32_t row_pitch, uint32_t slice_pitch) = 0;
+                          uint32_t row_pitch, uint32_t slice_pitch,
+                          uint32_t buffer_id) = 0;
 
   virtual int freeImage(uint32_t image_id) = 0;
 

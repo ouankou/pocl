@@ -1770,6 +1770,29 @@ remote_finish_command (void *arg, _cl_command_node *node,
   POCL_UNLOCK (d->wq_lock);
 }
 
+/**
+ * An image over a buffer has no memory of its own. The server needs it only
+ * as an argument of a kernel, and then the buffer already exists there.
+ */
+static void
+create_buffer_image (cl_device_id device, cl_mem image)
+{
+  remote_device_data_t *d = (remote_device_data_t *)device->data;
+  pocl_mem_identifier *p = &image->device_ptrs[device->global_mem_id];
+
+  POCL_LOCK (d->mem_lock);
+  if (p->mem_ptr == NULL)
+    {
+      if (pocl_network_create_image (d, image) == CL_SUCCESS)
+        p->mem_ptr = (void *)image->id;
+      else
+        /* Without its ID, the kernel fails on the server. */
+        POCL_MSG_ERR ("Can't create an image over buffer %" PRId64 "\n",
+                      image->buffer->id);
+    }
+  POCL_UNLOCK (d->mem_lock);
+}
+
 static void
 prepare_kernel_args (cl_device_id device,
                      cl_kernel kernel,
@@ -1833,6 +1856,8 @@ prepare_kernel_args (cl_device_id device,
           if (al->value)
             {
               cl_mem mem = (*(cl_mem *)(al->value));
+              if (mem && IS_IMAGE1D_BUFFER (mem))
+                create_buffer_image (device, mem);
               if (mem)
                 mem_id = (uintptr_t)(mem->device_ptrs[device->global_mem_id]
                                        .mem_ptr);

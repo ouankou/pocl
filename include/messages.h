@@ -559,6 +559,8 @@ extern "C"
     uint32_t array_size;
     uint32_t row_pitch;
     uint32_t slice_pitch;
+    // For CL_MEM_OBJECT_IMAGE1D_BUFFER
+    uint32_t buffer_id;
     //    cl_uint                 num_mip_levels;
     //    cl_uint                 num_samples;
   } CreateImageMsg_t;
