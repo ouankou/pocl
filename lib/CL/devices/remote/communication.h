@@ -73,6 +73,17 @@ typedef enum
 typedef void (*network_command_callback) (void *arg, _cl_command_node *node,
                                           size_t extra_rep_size);
 
+/** Where the rows of a rectangle or an image are in the program's memory. */
+typedef struct host_rect_s
+{
+  char *ptr;
+  size_t row_size;
+  size_t rows;
+  size_t slices;
+  size_t row_pitch;
+  size_t slice_pitch;
+} host_rect_t;
+
 typedef struct network_command network_command;
 
 typedef struct remote_device_data_s remote_device_data_t;
@@ -154,6 +165,11 @@ struct network_command
   uint64_t req_extra_size;
   uint64_t req_extra_size2;
   uint64_t rep_extra_size;
+  /* Messages only have the rows, without the gaps between them. If there are
+   * gaps, packed_data is the req_extra_data or rep_extra_data that belongs to
+   * host_rect. */
+  host_rect_t host_rect;
+  char *packed_data;
   /* Points to an (optional) dynamic strings section appened after the message.
    */
   char *strings;
@@ -483,17 +499,15 @@ cl_int pocl_network_read_rect (
     uint32_t cq_id, remote_device_data_t *ddata, uint32_t src_mem,
     const size_t *__restrict__ const buffer_origin,
     const size_t *__restrict__ const region, size_t const buffer_row_pitch,
-    size_t const buffer_slice_pitch,
-    void *host_ptr, size_t size, network_command_callback cb, void *arg,
-    _cl_command_node *node);
+    size_t const buffer_slice_pitch, const host_rect_t *host_rect,
+    network_command_callback cb, void *arg, _cl_command_node *node);
 
 cl_int pocl_network_write_rect (
     uint32_t cq_id, remote_device_data_t *ddata, uint32_t dst_mem,
     const size_t *__restrict__ const buffer_origin,
     const size_t *__restrict__ const region, size_t const buffer_row_pitch,
-    size_t const buffer_slice_pitch,
-    const void *host_ptr, size_t size, network_command_callback cb, void *arg,
-    _cl_command_node *node);
+    size_t const buffer_slice_pitch, const host_rect_t *host_rect,
+    network_command_callback cb, void *arg, _cl_command_node *node);
 
 cl_int pocl_network_copy_rect (
     uint32_t cq_id, remote_device_data_t *ddata, uint32_t src, uint32_t dst,
@@ -549,9 +563,8 @@ cl_int pocl_network_copy_buf2img (uint32_t cq_id, remote_device_data_t *ddata,
 cl_int pocl_network_write_image_rect (
     uint32_t cq_id, remote_device_data_t *ddata, uint32_t dst_remote_id,
     const size_t *__restrict__ const origin,
-    const size_t *__restrict__ const region, const void *__restrict__ p,
-    size_t alloc_size, network_command_callback cb, void *arg,
-    _cl_command_node *node);
+    const size_t *__restrict__ const region, const host_rect_t *host_rect,
+    network_command_callback cb, void *arg, _cl_command_node *node);
 
 cl_int pocl_network_copy_img2buf (uint32_t cq_id, remote_device_data_t *ddata,
                                   uint32_t dst_remote_id, size_t dst_offset,
@@ -564,7 +577,7 @@ cl_int pocl_network_copy_img2buf (uint32_t cq_id, remote_device_data_t *ddata,
 cl_int pocl_network_read_image_rect (
     uint32_t cq_id, remote_device_data_t *ddata, uint32_t src_remote_id,
     const size_t *__restrict__ const origin,
-    const size_t *__restrict__ const region, void *p, size_t alloc_size,
+    const size_t *__restrict__ const region, const host_rect_t *host_rect,
     network_command_callback cb, void *arg, _cl_command_node *node);
 
 cl_int pocl_network_fill_image (uint32_t cq_id, remote_device_data_t *ddata,

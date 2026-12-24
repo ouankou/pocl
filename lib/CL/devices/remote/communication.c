@@ -622,6 +622,59 @@ pocl_remote_reconnect_rediscover (const char *address_with_port)
 
 /* Communication thread loops */
 
+static size_t
+packed_size (const host_rect_t *r)
+{
+  return r->row_size * r->rows * r->slices;
+}
+
+static int
+has_gaps (const host_rect_t *r)
+{
+  return (r->rows > 1 && r->row_pitch != r->row_size)
+         || (r->slices > 1 && r->slice_pitch != r->row_size * r->rows);
+}
+
+static void
+copy_host_rect (const host_rect_t *r, char *packed, int to_host)
+{
+  for (size_t z = 0; z < r->slices; ++z)
+    for (size_t y = 0; y < r->rows; ++y, packed += r->row_size)
+      {
+        char *row = r->ptr + z * r->slice_pitch + y * r->row_pitch;
+        memcpy (to_host ? row : packed, to_host ? packed : row, r->row_size);
+      }
+}
+
+/** Sets the data that a command sends from the program's memory. */
+static void
+send_host_rect (network_command *cmd, const host_rect_t *r)
+{
+  cmd->req_extra_data = r->ptr;
+  cmd->req_extra_size = packed_size (r);
+  if (!has_gaps (r))
+    return;
+  cmd->host_rect = *r;
+  cmd->packed_data = (char *)malloc (cmd->req_extra_size);
+  assert (cmd->packed_data);
+  copy_host_rect (r, cmd->packed_data, 0);
+  cmd->req_extra_data = cmd->packed_data;
+}
+
+/** Sets where the data of a command's reply goes. */
+static void
+receive_host_rect (network_command *cmd, const host_rect_t *r)
+{
+  cmd->rep_extra_data = r->ptr;
+  cmd->rep_extra_size = packed_size (r);
+  if (!has_gaps (r))
+    return;
+  cmd->host_rect = *r;
+  cmd->packed_data = (char *)malloc (cmd->rep_extra_size);
+  assert (cmd->packed_data);
+  cmd->rep_extra_data = cmd->packed_data;
+}
+
 /**
  * Helper function to keep reader thread functions more focused. This does some
  * final tweaks to the timestamps. For async commands it also calls the command
@@ -833,6 +886,13 @@ finish_running_cmd (remote_server_data_t *server,
           rdma_unregister_mem_region (running_cmd->rdma_region);
         }
 #endif
+      if (running_cmd->packed_data)
+        {
+          if (running_cmd->rep_extra_data && !running_cmd->reply.failed)
+            copy_host_rect (&running_cmd->host_rect, running_cmd->packed_data,
+                            1);
+          POCL_MEM_FREE (running_cmd->packed_data);
+        }
       running_cmd->data.async.cb (running_cmd->data.async.arg,
                                   running_cmd->data.async.node,
                                   running_cmd->reply.data_size);
@@ -3566,12 +3626,13 @@ pocl_network_read_rect (uint32_t cq_id, remote_device_data_t *ddata,
                         const size_t *__restrict__ const buffer_origin,
                         const size_t *__restrict__ const region,
                         size_t const buffer_row_pitch,
-                        size_t const buffer_slice_pitch, void *host_ptr,
-                        size_t size, network_command_callback cb, void *arg,
+                        size_t const buffer_slice_pitch,
+                        const host_rect_t *host_rect,
+                        network_command_callback cb, void *arg,
                         _cl_command_node *node)
 {
   REMOTE_SERV_DATA2;
-  assert (size > 0);
+  assert (packed_size (host_rect) > 0);
 
   CREATE_ASYNC_NETCMD;
 
@@ -3587,11 +3648,10 @@ pocl_network_read_rect (uint32_t cq_id, remote_device_data_t *ddata,
   req->m.read_rect.region.z = region[2];
   req->m.read_rect.buffer_row_pitch = buffer_row_pitch;
   req->m.read_rect.buffer_slice_pitch = buffer_slice_pitch;
-  req->m.read_rect.host_bytes = size;
+  req->m.read_rect.host_bytes = packed_size (host_rect);
 
   /* REPLY data */
-  netcmd->rep_extra_data = host_ptr;
-  netcmd->rep_extra_size = size;
+  receive_host_rect (netcmd, host_rect);
 
   TP_READ_BUFFER_RECT (req->msg_id, ddata->local_did, cq_id,
                        node->sync.event.event->id);
@@ -3607,12 +3667,13 @@ pocl_network_write_rect (uint32_t cq_id, remote_device_data_t *ddata,
                          const size_t *__restrict__ const buffer_origin,
                          const size_t *__restrict__ const region,
                          size_t const buffer_row_pitch,
-                         size_t const buffer_slice_pitch, const void *host_ptr,
-                         size_t size, network_command_callback cb, void *arg,
+                         size_t const buffer_slice_pitch,
+                         const host_rect_t *host_rect,
+                         network_command_callback cb, void *arg,
                          _cl_command_node *node)
 {
   REMOTE_SERV_DATA2;
-  assert (size > 0);
+  assert (packed_size (host_rect) > 0);
 
   CREATE_ASYNC_NETCMD;
 
@@ -3628,11 +3689,10 @@ pocl_network_write_rect (uint32_t cq_id, remote_device_data_t *ddata,
   req->m.write_rect.region.z = region[2];
   req->m.write_rect.buffer_row_pitch = buffer_row_pitch;
   req->m.write_rect.buffer_slice_pitch = buffer_slice_pitch;
-  req->m.write_rect.host_bytes = size;
+  req->m.write_rect.host_bytes = packed_size (host_rect);
 
   /* REQUEST */
-  netcmd->req_extra_data = host_ptr;
-  netcmd->req_extra_size = size;
+  send_host_rect (netcmd, host_rect);
 
   TP_WRITE_BUFFER_RECT (req->msg_id, ddata->local_did, cq_id,
                         node->sync.event.event->id);
@@ -3914,12 +3974,12 @@ pocl_network_write_image_rect (uint32_t cq_id, remote_device_data_t *ddata,
                                uint32_t dst_remote_id,
                                const size_t *__restrict__ const origin,
                                const size_t *__restrict__ const region,
-                               const void *__restrict__ host_ptr, size_t size,
+                               const host_rect_t *host_rect,
                                network_command_callback cb, void *arg,
                                _cl_command_node *node)
 {
   REMOTE_SERV_DATA2;
-  assert (size > 0);
+  assert (packed_size (host_rect) > 0);
 
   CREATE_ASYNC_NETCMD;
 
@@ -3933,11 +3993,10 @@ pocl_network_write_image_rect (uint32_t cq_id, remote_device_data_t *ddata,
   req->m.write_image_rect.region.x = region[0];
   req->m.write_image_rect.region.y = region[1];
   req->m.write_image_rect.region.z = region[2];
-  req->m.write_image_rect.host_bytes = size;
+  req->m.write_image_rect.host_bytes = packed_size (host_rect);
 
   /* REQUEST */
-  netcmd->req_extra_data = host_ptr;
-  netcmd->req_extra_size = size;
+  send_host_rect (netcmd, host_rect);
 
   TP_WRITE_IMAGE_RECT (req->msg_id, ddata->local_did, cq_id,
                        node->sync.event.event->id);
@@ -3996,12 +4055,13 @@ cl_int
 pocl_network_read_image_rect (uint32_t cq_id, remote_device_data_t *ddata,
                               uint32_t src_remote_id,
                               const size_t *__restrict__ const origin,
-                              const size_t *__restrict__ const region, void *p,
-                              size_t size, network_command_callback cb,
-                              void *arg, _cl_command_node *node)
+                              const size_t *__restrict__ const region,
+                              const host_rect_t *host_rect,
+                              network_command_callback cb, void *arg,
+                              _cl_command_node *node)
 {
   REMOTE_SERV_DATA2;
-  assert (size > 0);
+  assert (packed_size (host_rect) > 0);
 
   CREATE_ASYNC_NETCMD;
 
@@ -4010,8 +4070,7 @@ pocl_network_read_image_rect (uint32_t cq_id, remote_device_data_t *ddata,
   req->skip_peer_notify = node->sync.event.event->implicit_event;
 
   /* REPLY */
-  netcmd->rep_extra_data = p;
-  netcmd->rep_extra_size = size;
+  receive_host_rect (netcmd, host_rect);
 
   req->m.read_image_rect.origin.x = origin[0];
   req->m.read_image_rect.origin.y = origin[1];
@@ -4019,7 +4078,7 @@ pocl_network_read_image_rect (uint32_t cq_id, remote_device_data_t *ddata,
   req->m.read_image_rect.region.x = region[0];
   req->m.read_image_rect.region.y = region[1];
   req->m.read_image_rect.region.z = region[2];
-  req->m.read_image_rect.host_bytes = size;
+  req->m.read_image_rect.host_bytes = packed_size (host_rect);
 
   TP_READ_IMAGE_RECT (req->msg_id, ddata->local_did, cq_id,
                       node->sync.event.event->id);

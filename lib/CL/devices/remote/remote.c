@@ -2356,30 +2356,31 @@ pocl_remote_async_write_rect (void *data, _cl_command_node *node,
   size_t byte_offset_start = host_origin[0] + host_row_pitch * host_origin[1]
                              + host_slice_pitch * host_origin[2];
 
-  size_t total_size = region[0] + host_row_pitch * (region[1] - 1)
-                      + host_slice_pitch * (region[2] - 1);
-
-  char const *__restrict__ const adjusted_host_ptr
-      = (char const *)host_ptr + byte_offset_start;
+  host_rect_t host_rect
+    = { .ptr = (char *)host_ptr + byte_offset_start,
+        .row_size = region[0],
+        .rows = region[1],
+        .slices = region[2],
+        .row_pitch = host_row_pitch,
+        .slice_pitch = host_slice_pitch };
 
   POCL_MSG_PRINT_REMOTE (
       "ASYNC WRITE: \nregion %zu %zu %zu\n"
       "  buffer_origin %zu %zu %zu\n"
       "  host_origin %zu %zu %zu\n"
-      "  offset %zu total_size %zu\n"
+      "  offset %zu\n"
       "  buffer_row_pitch %zu, buffer_slice_pitch %zu\n"
       "  host_row_pitch %zu, host_slice_pitch %zu\n",
       region[0], region[1], region[2], buffer_origin[0], buffer_origin[1],
       buffer_origin[2], host_origin[0], host_origin[1], host_origin[2],
-      (size_t)(adjusted_host_ptr - (const char *)host_ptr), total_size,
-      buffer_row_pitch, buffer_slice_pitch, host_row_pitch, host_slice_pitch);
+      byte_offset_start, buffer_row_pitch, buffer_slice_pitch, host_row_pitch,
+      host_slice_pitch);
 
   /*************************************************************************/
 
   int r = pocl_network_write_rect (
       queue_id, data, dst_id, buffer_origin, region, buffer_row_pitch,
-      buffer_slice_pitch, adjusted_host_ptr, total_size, remote_finish_command,
-      data, node);
+      buffer_slice_pitch, &host_rect, remote_finish_command, data, node);
   assert (r == 0);
 }
 
@@ -2402,27 +2403,30 @@ pocl_remote_async_read_rect (void *data, _cl_command_node *node,
   size_t byte_offset_start = host_origin[0] + host_row_pitch * host_origin[1]
                              + host_slice_pitch * host_origin[2];
 
-  size_t total_size = region[0] + host_row_pitch * (region[1] - 1)
-                      + host_slice_pitch * (region[2] - 1);
-
-  char *__restrict__ adjusted_host_ptr = (char *)host_ptr + byte_offset_start;
+  host_rect_t host_rect
+    = { .ptr = (char *)host_ptr + byte_offset_start,
+        .row_size = region[0],
+        .rows = region[1],
+        .slices = region[2],
+        .row_pitch = host_row_pitch,
+        .slice_pitch = host_slice_pitch };
 
   POCL_MSG_PRINT_REMOTE (
       "ASYNC READ: \nregion %zu %zu %zu\n"
       "  buffer_origin %zu %zu %zu\n"
       "  host_origin %zu %zu %zu\n"
-      "  offset %zu total_size %zu\n"
+      "  offset %zu\n"
       "  buffer_row_pitch %zu, buffer_slice_pitch %zu\n"
       "  host_row_pitch %zu, host_slice_pitch %zu\n",
       region[0], region[1], region[2], buffer_origin[0], buffer_origin[1],
       buffer_origin[2], host_origin[0], host_origin[1], host_origin[2],
-      (size_t)(adjusted_host_ptr - (char *)host_ptr), total_size,
-      buffer_row_pitch, buffer_slice_pitch, host_row_pitch, host_slice_pitch);
+      byte_offset_start, buffer_row_pitch, buffer_slice_pitch, host_row_pitch,
+      host_slice_pitch);
 
   int r = pocl_network_read_rect (queue_id, data, src_id, buffer_origin,
                                   region, buffer_row_pitch, buffer_slice_pitch,
-                                  adjusted_host_ptr, total_size,
-                                  remote_finish_command, data, node);
+                                  &host_rect, remote_finish_command, data,
+                                  node);
   assert (r == 0);
 }
 
@@ -2618,6 +2622,24 @@ pocl_remote_async_copy_image_rect (
   return r;
 }
 
+/** Where a part of an image is in the program's memory. */
+static host_rect_t
+image_host_rect (cl_mem image, const void *host_ptr, const size_t *region,
+                 size_t row_pitch, size_t slice_pitch)
+{
+  host_rect_t r = { .ptr = (char *)host_ptr,
+                    .row_size = image->image_elem_size * image->image_channels
+                                * region[0],
+                    .rows = region[1],
+                    .slices = region[2] };
+  r.row_pitch = row_pitch ? row_pitch : r.row_size;
+  r.slice_pitch = slice_pitch ? slice_pitch : r.row_pitch * r.rows;
+  /* Each row of these is an image of its own. */
+  if (image->type == CL_MEM_OBJECT_IMAGE1D_ARRAY && slice_pitch)
+    r.row_pitch = slice_pitch;
+  return r;
+}
+
 cl_int
 pocl_remote_async_write_image_rect (void *data, _cl_command_node *node,
                                     cl_mem dst_image,
@@ -2657,20 +2679,11 @@ pocl_remote_async_write_image_rect (void *data, _cl_command_node *node,
     }
   else
     {
-      size_t px = dst_image->image_elem_size * dst_image->image_channels;
-      if (src_row_pitch == 0)
-        src_row_pitch = px * region[0];
-      if (src_slice_pitch == 0)
-        src_slice_pitch = src_row_pitch * region[1];
-
-      assert (src_host_ptr);
-
-      size_t size = region[0] * px + src_row_pitch * (region[1] - 1)
-                    + src_slice_pitch * (region[2] - 1);
-      int r = pocl_network_write_image_rect (
-          queue_id, data, dst_id, origin, region, src_host_ptr,
-          size, // adjusted_host_ptr,
-          remote_finish_command, data, node);
+      host_rect_t host_rect = image_host_rect (
+        dst_image, src_host_ptr, region, src_row_pitch, src_slice_pitch);
+      int r = pocl_network_write_image_rect (queue_id, data, dst_id, origin,
+                                             region, &host_rect,
+                                             remote_finish_command, data, node);
 
       return r;
     }
@@ -2716,21 +2729,10 @@ pocl_remote_async_read_image_rect (void *data, _cl_command_node *node,
     }
   else
     {
-
-      size_t px = src_image->image_elem_size * src_image->image_channels;
-      if (dst_row_pitch == 0)
-        dst_row_pitch = px * region[0];
-      if (dst_slice_pitch == 0)
-        dst_slice_pitch = dst_row_pitch * region[1];
-
-      assert (dst_host_ptr);
-
-      size_t size = region[0] * px + dst_row_pitch * (region[1] - 1)
-                    + dst_slice_pitch * (region[2] - 1);
-
+      host_rect_t host_rect = image_host_rect (
+        src_image, dst_host_ptr, region, dst_row_pitch, dst_slice_pitch);
       int r = pocl_network_read_image_rect (queue_id, data, src_id, origin,
-                                            region, dst_host_ptr,
-                                            size, // adjusted_host_ptr,
+                                            region, &host_rect,
                                             remote_finish_command, data, node);
 
       return r;
@@ -2859,7 +2861,8 @@ remote_start_command (remote_device_data_t *d, _cl_command_node *node)
                 size_t origin[3] = { 0, 0, 0 };
                 r = pocl_remote_async_read_image_rect (
                   d, node, m, &m->device_ptrs[node->device->global_mem_id],
-                  m->mem_host_ptr, NULL, origin, region, 0, 0, 0);
+                  m->mem_host_ptr, NULL, origin, region, m->image_row_pitch,
+                  m->image_slice_pitch, 0);
               }
             else
               {
@@ -2886,7 +2889,8 @@ remote_start_command (remote_device_data_t *d, _cl_command_node *node)
                 /* TODO: truncate region if it exceeds content size? */
                 r = pocl_remote_async_write_image_rect (
                   d, node, m, &m->device_ptrs[node->device->global_mem_id],
-                  m->mem_host_ptr, NULL, origin, region, 0, 0, 0);
+                  m->mem_host_ptr, NULL, origin, region, m->image_row_pitch,
+                  m->image_slice_pitch, 0);
               }
             else
               {
