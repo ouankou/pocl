@@ -3143,7 +3143,7 @@ int SharedCLContext::copyBufferRect(
                cq->enqueueCopyBufferRect(*src, *dst, src_origin, dst_origin,
                                          region, src_row_pitch, src_slice_pitch,
                                          dst_row_pitch, dst_slice_pitch,
-                                         nullptr, &event));
+                                         &Dependencies, &event));
 }
 
 #define fillB(type)                                                            \
