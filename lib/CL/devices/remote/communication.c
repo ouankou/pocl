@@ -2337,7 +2337,8 @@ unpack_cl_name_version_list (const cl_name_version **dst, char *packed)
       list[i].version = strtoul (p, &e, 10);
       if (list[i].version != 0)
         {
-          strncpy (list[i].name, e, CL_NAME_VERSION_MAX_NAME_SIZE);
+          /* One space separates the version from the name. */
+          strncpy (list[i].name, e + 1, CL_NAME_VERSION_MAX_NAME_SIZE - 1);
           ++i;
           while (*p)
             ++p;
