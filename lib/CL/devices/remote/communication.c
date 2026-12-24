@@ -623,6 +623,39 @@ pocl_remote_reconnect_rediscover (const char *address_with_port)
 /* Communication thread loops */
 
 /**
+ * Returns the time on the server's clock minus the time on this host's clock.
+ *
+ * The server starts to read a request after the client starts to write it, and
+ * the client starts to read the reply after the server starts to write it.
+ * Each command thus gives two limits for the difference.
+ */
+static int64_t
+get_clock_offset (remote_server_data_t *server, network_command *cmd)
+{
+  int64_t min = cmd->reply.server_write_start_timestamp_ns
+                - cmd->client_read_start_timestamp_ns;
+  int64_t max = cmd->reply.server_read_start_timestamp_ns
+                - cmd->client_write_start_timestamp_ns;
+  POCL_LOCK (server->clock_lock);
+  if (!cmd->reply.failed)
+    {
+      /* Start again when the clocks have drifted apart. */
+      if (min > server->max_clock_offset || max < server->min_clock_offset)
+        {
+          server->min_clock_offset = min;
+          server->max_clock_offset = max;
+        }
+      if (min > server->min_clock_offset)
+        server->min_clock_offset = min;
+      if (max < server->max_clock_offset)
+        server->max_clock_offset = max;
+    }
+  int64_t offset = server->min_clock_offset / 2 + server->max_clock_offset / 2;
+  POCL_UNLOCK (server->clock_lock);
+  return offset;
+}
+
+/**
  * Helper function to keep reader thread functions more focused. This does some
  * final tweaks to the timestamps. For async commands it also calls the command
  * finished callback and cleans up the netcmd when done.
@@ -710,7 +743,7 @@ finish_running_cmd (remote_server_data_t *server,
     {
       start = POCL_ATOMIC_LOAD (running_cmd->client_read_start_timestamp_ns);
     }
-  while (end <= start);
+  while (end < start);
   uint64_t local_reading_ns = end - start;
 
   /* should be +- equal, select larger */
@@ -726,6 +759,8 @@ finish_running_cmd (remote_server_data_t *server,
   TP_MSG_RECEIVED (running_cmd->reply.msg_id, running_cmd->event_id,
                    running_cmd->reply.client_did, running_cmd->reply.did,
                    running_cmd->reply.message_type, 1);
+
+  int64_t clock_offset = get_clock_offset (server, running_cmd);
 
   if (running_cmd->synchronous)
     {
@@ -775,16 +810,15 @@ finish_running_cmd (remote_server_data_t *server,
         ocl_on_dev = running_cmd->reply.timing.completed
                      - running_cmd->reply.timing.started;
 
+      /* All times of an event are on the server's clock. The driver thread may
+       * still be about to set the time when the command started. */
+      POCL_LOCK_OBJ (e);
+      e->time_queue += clock_offset;
       switch (type)
         {
-
-        case CL_COMMAND_NDRANGE_KERNEL:
-        case CL_COMMAND_TASK:
-        case CL_COMMAND_NATIVE_KERNEL:
-        case CL_COMMAND_MARKER:
-        case CL_COMMAND_BARRIER:
-          e->time_queue = running_cmd->reply.server_read_end_timestamp_ns;
-          e->time_submit = e->time_queue + ocl_in_host_queue;
+        default:
+          e->time_submit = running_cmd->reply.server_read_end_timestamp_ns
+                           + ocl_in_host_queue;
           e->time_start = e->time_submit + ocl_in_dev_queue;
           e->time_end = e->time_start + ocl_on_dev;
           break;
@@ -794,8 +828,8 @@ finish_running_cmd (remote_server_data_t *server,
         case CL_COMMAND_MAP_BUFFER:
         case CL_COMMAND_MAP_IMAGE:
         case CL_COMMAND_READ_BUFFER_RECT:
-          e->time_queue = running_cmd->reply.server_read_end_timestamp_ns;
-          e->time_submit = e->time_queue + ocl_in_host_queue;
+          e->time_submit = running_cmd->reply.server_read_end_timestamp_ns
+                           + ocl_in_host_queue;
           e->time_start = e->time_submit + ocl_in_dev_queue;
           e->time_end = e->time_start + ocl_on_dev + remote_to_client;
           break;
@@ -804,15 +838,13 @@ finish_running_cmd (remote_server_data_t *server,
         case CL_COMMAND_WRITE_IMAGE:
         case CL_COMMAND_UNMAP_MEM_OBJECT:
         case CL_COMMAND_WRITE_BUFFER_RECT:
-          e->time_queue = running_cmd->reply.server_read_start_timestamp_ns;
-          e->time_submit = e->time_queue + ocl_in_host_queue;
+          e->time_submit = running_cmd->reply.server_read_start_timestamp_ns
+                           + ocl_in_host_queue;
           e->time_start = e->time_submit + ocl_in_dev_queue;
           e->time_end = e->time_start + ocl_on_dev + client_to_remote;
           break;
-
-        default:
-          break;
         }
+      POCL_UNLOCK_OBJ (e);
 
       if (profile)
         {
@@ -947,9 +979,10 @@ pocl_remote_reader_pthread (void *aa)
 
       /* READ MSG */
       ReplyMsg_t rep;
-      uint64_t start_ts = pocl_gettimemono_ns ();
       readb
         = connection_read_full (connection, &rep, sizeof (ReplyMsg_t), remote);
+      /* The wait for the message is not part of the transfer. */
+      uint64_t start_ts = pocl_gettimemono_ns ();
       CHECK_READ_TIMEOUT (readb); /* TODO: continue instead of abort */
 
       /* we have a message */
@@ -1915,6 +1948,9 @@ find_or_create_server (const char *address_with_port, unsigned port,
   d->available = CL_TRUE;
   d->threads_awaiting_reconnect = 0;
   POCL_INIT_LOCK (d->profiling_lock);
+  POCL_INIT_LOCK (d->clock_lock);
+  d->min_clock_offset = INT64_MIN;
+  d->max_clock_offset = INT64_MAX;
 
   /* pocl_network_init_device ensures address_with_port actually contains
    * port */
@@ -2619,6 +2655,45 @@ pocl_network_fetch_devinfo (cl_device_id device,
   /*  LLVM triple + cpu type => for compilation; build hash => for binaries */
   free (devinfo);
   return 0;
+}
+
+/**
+ * The time of the server and of this host at the same moment. This assumes
+ * that a message needs the same time in both directions.
+ */
+cl_int
+pocl_network_get_timestamps (cl_device_id device,
+                             cl_ulong *server_time,
+                             cl_ulong *client_time)
+{
+  remote_device_data_t *ddata = (remote_device_data_t *)device->data;
+  remote_server_data_t *data = ddata->server;
+  uint32_t pid = ddata->remote_platform_index;
+  uint32_t did = ddata->remote_device_index;
+
+  CREATE_SYNC_NETCMD;
+
+  ID_REQUEST (DeviceInfo, did);
+
+  netcmd->rep_extra_data = NULL;
+  netcmd->rep_extra_size = sizeof (DeviceInfo_t);
+  netcmd->request.m.device_info.id = CL_DEVICE_ADDRESS_BITS;
+
+  uint64_t start = pocl_gettimemono_ns ();
+  SEND_REQ_FAST;
+
+  wait_on_netcmd (netcmd);
+  uint64_t end = POCL_ATOMIC_LOAD (netcmd->client_read_start_timestamp_ns);
+
+  CHECK_REPLY (DeviceInfo);
+  free (netcmd->rep_extra_data);
+
+  if (server_time)
+    *server_time = netcmd->reply.server_read_end_timestamp_ns / 2
+                   + netcmd->reply.server_write_start_timestamp_ns / 2;
+  if (client_time)
+    *client_time = start / 2 + end / 2;
+  return CL_SUCCESS;
 }
 
 #undef D

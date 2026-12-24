@@ -345,6 +345,7 @@ pocl_remote_init_device_ops (struct pocl_device_ops *ops)
   ops->free_mapping_ptr = pocl_driver_free_mapping_ptr;
 
   ops->get_device_info_ext = pocl_remote_get_device_info_ext;
+  ops->get_synchronized_timestamps = pocl_network_get_timestamps;
   ops->set_kernel_exec_info_ext = pocl_remote_set_kernel_exec_info_ext;
 
   ops->can_migrate_d2d = pocl_remote_can_migrate_d2d;
@@ -429,7 +430,8 @@ pocl_remote_update_event (cl_device_id device, cl_event event)
       event->time_submit = ts;
       break;
     case CL_RUNNING:
-      event->time_start = ts;
+      if (event->time_end == 0)
+        event->time_start = ts;
       break;
     // this is set AFTER finish_running_cmd, so don't overwrite it
     case CL_COMPLETE:

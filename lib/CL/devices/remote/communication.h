@@ -261,6 +261,11 @@ typedef struct remote_server_data_s
   pocl_remote_timing_t *profiling_data;
   ALIGN_CACHE (pocl_lock_t profiling_lock);
 
+  /* Limits for the server's clock minus the clock of this host */
+  pocl_lock_t clock_lock;
+  int64_t min_clock_offset;
+  int64_t max_clock_offset;
+
   /* network handling threads / ids */
   network_queue *slow_read_queue;
   network_queue *fast_read_queue;
@@ -364,6 +369,10 @@ typedef struct program_data_s
 cl_int pocl_network_init_device (cl_device_id device,
                                  remote_device_data_t *ddata, int dev_idx,
                                  const char *const parameters);
+
+cl_int pocl_network_get_timestamps (cl_device_id device,
+                                    cl_ulong *server_time,
+                                    cl_ulong *client_time);
 
 cl_int pocl_network_free_device (cl_device_id device);
 
