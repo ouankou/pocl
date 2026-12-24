@@ -513,8 +513,8 @@ cl_int pocl_network_fill_buffer (uint32_t cq_id, remote_device_data_t *ddata,
 
 cl_int pocl_network_run_kernel (uint32_t cq_id, remote_device_data_t *ddata,
                                 cl_kernel kernel, kernel_data_t *kd,
-                                int requires_kernarg_update, unsigned dim,
-                                vec3_t local, vec3_t global, vec3_t offset,
+                                unsigned dim, vec3_t local, vec3_t global,
+                                vec3_t offset,
                                 network_command_callback cb, void *arg,
                                 _cl_command_node *node);
 

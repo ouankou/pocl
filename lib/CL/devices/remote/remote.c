@@ -1774,8 +1774,7 @@ static void
 prepare_kernel_args (cl_device_id device,
                      cl_kernel kernel,
                      kernel_data_t *kd,
-                     struct pocl_argument *dynamic_args,
-                     int *requires_kernarg_update)
+                     struct pocl_argument *dynamic_args)
 {
   struct pocl_argument *al = NULL;
   pocl_kernel_metadata_t *kernel_md = kernel->meta;
@@ -1810,10 +1809,7 @@ prepare_kernel_args (cl_device_id device,
       al = &(dynamic_args[i]);
       assert (al->is_set > 0);
       if (ARG_IS_LOCAL (kernel_md->arg_info[i]))
-        {
-          *requires_kernarg_update = 1;
-          arg_array[i] = al->size;
-        }
+        arg_array[i] = al->size;
       else if (al->is_raw_ptr)
         {
           arg_array[i] = (uint64_t) * (void **)al->value;
@@ -1822,7 +1818,6 @@ prepare_kernel_args (cl_device_id device,
             ddata->svm_region_offset, i, (void *)arg_array[i],
             (char *)arg_array[i] + ddata->svm_region_offset);
           arg_array[i] = arg_array[i] + ddata->svm_region_offset;
-          *requires_kernarg_update = 1;
           ptr_is_svm[i] = 1;
         }
       else if ((kernel_md->arg_info[i].type == POCL_ARG_TYPE_POINTER)
@@ -1843,33 +1838,18 @@ prepare_kernel_args (cl_device_id device,
                              kernel->name, i, kernel_md->arg_info[i].name);
             }
 
-          if (arg_array[i] != mem_id)
-            {
-              *requires_kernarg_update = 1;
-              arg_array[i] = mem_id;
-            }
+          arg_array[i] = mem_id;
         }
       else if (kernel_md->arg_info[i].type == POCL_ARG_TYPE_SAMPLER)
         {
           cl_sampler s = *(cl_sampler *)(al->value);
-          uint32_t remote_id = (uintptr_t)(s->device_data[device->dev_id]);
-          if (arg_array[i] != remote_id)
-            {
-              *requires_kernarg_update = 1;
-              arg_array[i] = remote_id;
-            }
+          arg_array[i] = (uint32_t)(uintptr_t)(s->device_data[device->dev_id]);
         }
       else
         {
           assert (kernel_md->arg_info[i].type == POCL_ARG_TYPE_NONE);
           arg_array[i] = al->size;
-          if (memcmp (pod_arg_pointer, al->value, al->size) != 0)
-            {
-              *requires_kernarg_update = 1;
-              memcpy (pod_arg_pointer, al->value, al->size);
-              assert (pod_arg_pointer
-                      <= (kd->pod_arg_storage + kd->pod_total_size));
-            }
+          memcpy (pod_arg_pointer, al->value, al->size);
           pod_arg_pointer += al->size;
         }
     }
@@ -2033,7 +2013,6 @@ copy_deferred_command (char *buf,
       break;
     case CL_COMMAND_NDRANGE_KERNEL:
       {
-        int requires_kernarg_update = 0;
         cl_kernel kernel = node->command.run.kernel;
         kernel_data_t *kd
           = (kernel_data_t *)(kernel->data[node->program_device_i]);
@@ -2055,14 +2034,12 @@ copy_deferred_command (char *buf,
         req.m.run_kernel.offset.z = node->command.run.pc.global_offset[2];
         req.m.run_kernel.has_local = 1;
         req.m.run_kernel.dim = node->command.run.pc.work_dim;
-        req.m.run_kernel.has_new_args
-          = 1; //(uint8_t)node->command.run.requires_kernarg_update;
+        req.m.run_kernel.has_new_args = 1;
 
         // Update kernel args from command node
         cl_device_id queue_dev = cmdbuf->queues[node->queue_idx]->device;
         prepare_kernel_args (queue_dev, kernel, kd,
-                             node->command.run.arguments,
-                             &requires_kernarg_update);
+                             node->command.run.arguments);
         req.m.run_kernel.args_num = kernel_md->num_args;
         req.m.run_kernel.pod_arg_size = kd->pod_total_size;
         extra_size = (kernel_md->num_args * sizeof (uint64_t))
@@ -2553,16 +2530,13 @@ pocl_remote_async_run (void *data, _cl_command_node *cmd)
   unsigned i;
   cl_kernel kernel = cmd->command.run.kernel;
   unsigned dev_i = cmd->program_device_i;
-  int requires_kernarg_update = 0;
-
   remote_device_data_t *ddata = (remote_device_data_t *)data;
 
   assert (kernel != NULL);
   kernel_data_t *kd = (kernel_data_t *)(kernel->data[dev_i]);
   assert (kd != NULL);
 
-  prepare_kernel_args (cmd->device, kernel, kd, cmd->command.run.arguments,
-                       &requires_kernarg_update);
+  prepare_kernel_args (cmd->device, kernel, kd, cmd->command.run.arguments);
 
   vec3_t local
       = { cmd->command.run.pc.local_size[0], cmd->command.run.pc.local_size[1],
@@ -2575,10 +2549,9 @@ pocl_remote_async_run (void *data, _cl_command_node *cmd)
                     cmd->command.run.pc.global_offset[1],
                     cmd->command.run.pc.global_offset[2] };
 
-  int r = pocl_network_run_kernel (queue_id, data, kernel, kd,
-                                   requires_kernarg_update,
-                                   cmd->command.run.pc.work_dim, local, global,
-                                   offset, remote_finish_command, data, cmd);
+  int r = pocl_network_run_kernel (
+    queue_id, data, kernel, kd, cmd->command.run.pc.work_dim, local, global,
+    offset, remote_finish_command, data, cmd);
   assert (r == 0);
 }
 

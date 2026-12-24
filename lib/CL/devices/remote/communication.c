@@ -3732,8 +3732,8 @@ pocl_network_fill_buffer (uint32_t cq_id, remote_device_data_t *ddata,
 cl_int
 pocl_network_run_kernel (uint32_t cq_id, remote_device_data_t *ddata,
                          cl_kernel kernel, kernel_data_t *kd,
-                         int requires_kernarg_update, unsigned dim,
-                         vec3_t local, vec3_t global, vec3_t offset,
+                         unsigned dim, vec3_t local, vec3_t global,
+                         vec3_t offset,
                          network_command_callback cb, void *arg,
                          _cl_command_node *node)
 {
@@ -3753,37 +3753,34 @@ pocl_network_run_kernel (uint32_t cq_id, remote_device_data_t *ddata,
   req->m.run_kernel.offset = offset;
   req->m.run_kernel.has_local = 1;
   req->m.run_kernel.dim = dim;
-  req->m.run_kernel.has_new_args = (uint8_t)requires_kernarg_update;
+  /* The server may run commands in another order than they were sent. So each
+   * one needs its own arguments, even if they have not changed. */
+  req->m.run_kernel.has_new_args = 1;
+  req->m.run_kernel.args_num = kernel_md->num_args;
+  req->m.run_kernel.pod_arg_size = kd->pod_total_size;
 
-  if (requires_kernarg_update)
+  /* Push the arguments as extra data, as well as an array of
+     flags which inform whether an argument (buffer) is an
+     SVM pointer or not. */
+  netcmd->req_extra_size = (kernel_md->num_args * sizeof (uint64_t))
+                           + (kernel_md->num_args * sizeof (unsigned char));
+  if (netcmd->req_extra_size != 0)
     {
-      req->m.run_kernel.args_num = kernel_md->num_args;
-      req->m.run_kernel.pod_arg_size = kd->pod_total_size;
-
-      /* Push the arguments as extra data, as well as an array of
-         flags which inform whether an argument (buffer) is an
-         SVM pointer or not. */
-      netcmd->req_extra_size
-          = (kernel_md->num_args * sizeof (uint64_t))
-            + (kernel_md->num_args * sizeof (unsigned char));
-      if (netcmd->req_extra_size != 0)
-        {
-          netcmd->req_extra_data = malloc (netcmd->req_extra_size);
-          unsigned char *ptr_is_svm_pos
-              = (void *)netcmd->req_extra_data
-                + kernel_md->num_args * sizeof (uint64_t);
-          memcpy ((void *)netcmd->req_extra_data, kd->arg_array,
-                  kernel_md->num_args * sizeof (uint64_t));
-          memcpy (ptr_is_svm_pos, kd->ptr_is_svm,
-                  kernel_md->num_args * sizeof (unsigned char));
-        }
-      netcmd->req_extra_size2 = kd->pod_total_size;
-      if (netcmd->req_extra_size2 != 0)
-        {
-          netcmd->req_extra_data2 = malloc (netcmd->req_extra_size2);
-          memcpy ((void *)netcmd->req_extra_data2, kd->pod_arg_storage,
-                  netcmd->req_extra_size2);
-        }
+      netcmd->req_extra_data = malloc (netcmd->req_extra_size);
+      unsigned char *ptr_is_svm_pos
+        = (void *)netcmd->req_extra_data
+          + kernel_md->num_args * sizeof (uint64_t);
+      memcpy ((void *)netcmd->req_extra_data, kd->arg_array,
+              kernel_md->num_args * sizeof (uint64_t));
+      memcpy (ptr_is_svm_pos, kd->ptr_is_svm,
+              kernel_md->num_args * sizeof (unsigned char));
+    }
+  netcmd->req_extra_size2 = kd->pod_total_size;
+  if (netcmd->req_extra_size2 != 0)
+    {
+      netcmd->req_extra_data2 = malloc (netcmd->req_extra_size2);
+      memcpy ((void *)netcmd->req_extra_data2, kd->pod_arg_storage,
+              netcmd->req_extra_size2);
     }
 
   TP_NDRANGE_KERNEL (req->msg_id, ddata->local_did, cq_id,
