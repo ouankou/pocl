@@ -131,6 +131,10 @@ pocl_read_image_common (cl_command_buffer_khr command_buffer,
 
   _cl_command_node *c = *cmd;
 
+  /* region[1] of a 1D array counts its images, not the rows of an image. */
+  if (image->type == CL_MEM_OBJECT_IMAGE1D_ARRAY && slice_pitch != 0)
+    row_pitch = slice_pitch;
+
   c->command.read_image.src = image;
   c->command.read_image.dst_host_ptr = ptr;
   c->command.read_image.origin[0] = origin[0];
