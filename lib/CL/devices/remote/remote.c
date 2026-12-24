@@ -203,7 +203,6 @@ pocl_remote_alloc_subbuffer (cl_device_id device, cl_mem sub_buf)
      which then contains the actual physical address of the controlled
      device. */
   p->mem_ptr = (void *)sub_buf->id;
-  p->version = 0;
 
   POCL_MSG_PRINT_MEMORY (
     "Remote device allocated a sub-buffer %p size %zu orig %zu\n", p->mem_ptr,
