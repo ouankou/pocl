@@ -588,6 +588,7 @@ while (0)
             s->PREFIX##_backing_malloc                                        \
                 = realloc (s->PREFIX##_backing_malloc,                        \
                            s->PREFIX##_capacity * 2 * sizeof (TYPE));         \
+            s->PREFIX##_ptr = s->PREFIX##_backing_malloc;                     \
             s->PREFIX##_capacity *= 2;                                        \
           }                                                                   \
       }                                                                       \
