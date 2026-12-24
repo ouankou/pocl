@@ -2852,6 +2852,10 @@ remote_start_command (remote_device_data_t *d, _cl_command_node *node)
               {
                 size_t region[3]
                     = { m->image_width, m->image_height, m->image_depth };
+                if (m->type == CL_MEM_OBJECT_IMAGE1D_ARRAY)
+                  region[1] = m->image_array_size;
+                if (m->type == CL_MEM_OBJECT_IMAGE2D_ARRAY)
+                  region[2] = m->image_array_size;
                 if (region[2] == 0)
                   region[2] = 1;
                 if (region[1] == 0)
@@ -2878,6 +2882,10 @@ remote_start_command (remote_device_data_t *d, _cl_command_node *node)
               {
                 size_t region[3]
                     = { m->image_width, m->image_height, m->image_depth };
+                if (m->type == CL_MEM_OBJECT_IMAGE1D_ARRAY)
+                  region[1] = m->image_array_size;
+                if (m->type == CL_MEM_OBJECT_IMAGE2D_ARRAY)
+                  region[2] = m->image_array_size;
                 if (region[2] == 0)
                   region[2] = 1;
                 if (region[1] == 0)
