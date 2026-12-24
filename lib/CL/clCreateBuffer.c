@@ -52,6 +52,16 @@ pocl_create_memobject (cl_context context,
   if (flags == 0)
     flags = CL_MEM_READ_WRITE;
 
+  /* CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT has two bits set, and one of them is
+   * CL_MEM_KERNEL_READ_AND_WRITE. Only accept both bits together. */
+  cl_mem_flags other_flags = flags;
+  if ((flags & CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT)
+      == CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT)
+    other_flags &= ~(cl_mem_flags)CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT;
+  POCL_GOTO_ERROR_ON (
+    (other_flags > (1 << 10) - 1), CL_INVALID_VALUE,
+    "Unknown flag - PoCL only recognizes 10 non-SVM flags\n");
+
   /* validate presence of extension on all devices */
   if (flags & CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT)
     {
@@ -61,10 +71,6 @@ pocl_create_memobject (cl_context context,
         "in the context supports the 'cl_ext_buffer_device_address' "
         "extension.");
     }
-  cl_mem_flags other_flags = flags & ~CL_MEM_DEVICE_PRIVATE_ADDRESS_EXT;
-  POCL_GOTO_ERROR_ON (
-    (other_flags > (1 << 10) - 1), CL_INVALID_VALUE,
-    "Unknown flag - PoCL only recognizes 10 non-SVM flags\n");
 
   POCL_GOTO_ERROR_ON (
       ((flags & CL_MEM_READ_WRITE)

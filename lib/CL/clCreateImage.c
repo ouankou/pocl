@@ -115,6 +115,11 @@ pocl_create_image_internal (cl_context context, cl_mem_flags flags,
         "Unimplemented: clCreateImage with image_desc->num_mip_levels != 0"
         " || image_desc->num_samples != 0 ");
 
+    /* For other images, pocl_create_memobject checks the flags. */
+    POCL_GOTO_ERROR_ON (
+      (image_desc->buffer != NULL && flags > (1 << 10) - 1), CL_INVALID_VALUE,
+      "Unknown flag - PoCL only recognizes 10 non-SVM flags\n");
+
     image_type = image_desc->image_type;
     image_type_idx = pocl_opencl_image_type_to_index (image_type);
     POCL_GOTO_ERROR_ON ((image_type_idx < 0),
