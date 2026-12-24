@@ -66,6 +66,8 @@ POname (clReleaseCommandBufferKHR) (cl_command_buffer_khr command_buffer)
               int errcode = CL_SUCCESS;
               // Make sure to match the logic in clFinalizeCommandBufferKHR.c
               if ((!command_buffer->is_multi_device)
+                  && command_buffer->state
+                       != CL_COMMAND_BUFFER_STATE_RECORDING_KHR
                   && q->device->ops->free_command_buffer)
                 errcode = q->device->ops->free_command_buffer (q->device,
                                                                command_buffer);
