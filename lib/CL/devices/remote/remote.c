@@ -2825,6 +2825,18 @@ pocl_remote_async_barrier_or_marker (void *data, _cl_command_node *node)
 }
 
 static void
+finish_empty_command (void *arg,
+                      _cl_command_node *node,
+                      size_t extra_rep_bytes)
+{
+  remote_device_data_t *d = arg;
+  POCL_LOCK (d->wq_lock);
+  DL_APPEND (d->finished_list, node);
+  POCL_SIGNAL_COND (d->wakeup_cond);
+  POCL_UNLOCK (d->wq_lock);
+}
+
+static void
 remote_start_command (remote_device_data_t *d, _cl_command_node *node)
 {
   _cl_command_t *cmd = &node->command;
@@ -3103,9 +3115,12 @@ remote_start_command (remote_device_data_t *d, _cl_command_node *node)
     }
 
 EARLY_FINISH:
-  POCL_LOCK (d->wq_lock);
-  DL_APPEND (d->finished_list, node);
-  POCL_UNLOCK (d->wq_lock);
+  /* The server has nothing to do. But the command must still wait for others,
+   * and the server must know when it is done for those that wait for it. */
+  if (node->state != POCL_COMMAND_FAILED)
+    pocl_network_barrier_or_marker (cq->id, d, finish_empty_command, d, node);
+  else
+    finish_empty_command (d, node, 0);
 }
 
 static void *
