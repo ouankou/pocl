@@ -655,7 +655,10 @@ finish_running_cmd (remote_server_data_t *server,
    * expected to be completed at some point and it may or may not get
    * completed. This can cause deadlock and needs to handled. */
 
-  running_cmd->status = status;
+  /* The owner of a synchronous command frees it when it sees the new status,
+   * so that one is set at the end. */
+  if (!running_cmd->synchronous)
+    running_cmd->status = status;
   if (status == NETCMD_FAILED)
     {
       running_cmd->reply.message_type = MessageType_Failure;
@@ -736,6 +739,7 @@ finish_running_cmd (remote_server_data_t *server,
           LL_PREPEND (server->profiling_data, profile);
         }
       POCL_LOCK (running_cmd->data.sync.mutex);
+      running_cmd->status = status;
       POCL_SIGNAL_COND (running_cmd->data.sync.cond);
       TP_MSG_RECEIVED (running_cmd->reply.msg_id, running_cmd->event_id,
                        running_cmd->reply.client_did, running_cmd->reply.did,
