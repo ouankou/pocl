@@ -142,7 +142,39 @@ class SharedCLContext final : public SharedContextBase {
 
   std::mutex MainMutex;
   // threads
-  std::unordered_map<uint32_t, CommandQueueUPtr> QueueMap;
+  std::unordered_map<uint32_t, CommandQueuePtr> QueueMap;
+
+  // Guards the maps of samplers, images, kernels, command buffers and queues,
+  // which commands use while other objects are created and released. It is held
+  // only to read or change a map, also with one of the other mutexes locked.
+  std::mutex ObjectMapMutex;
+
+  template <typename Object>
+  Object *findObject(std::unordered_map<uint32_t, std::unique_ptr<Object>> &Map,
+                     uint32_t Id) {
+    std::unique_lock<std::mutex> Lock(ObjectMapMutex);
+    auto Found = Map.find(Id);
+    return Found == Map.end() ? nullptr : Found->second.get();
+  }
+
+  template <typename Pointer>
+  void storeObject(std::unordered_map<uint32_t, Pointer> &Map, uint32_t Id,
+                   Pointer NewObject) {
+    std::unique_lock<std::mutex> Lock(ObjectMapMutex);
+    std::swap(Map[Id], NewObject);
+  }
+
+  // Returns the object, which the caller releases without the mutex.
+  template <typename Pointer>
+  Pointer takeObject(std::unordered_map<uint32_t, Pointer> &Map, uint32_t Id) {
+    std::unique_lock<std::mutex> Lock(ObjectMapMutex);
+    auto Found = Map.find(Id);
+    if (Found == Map.end())
+      return nullptr;
+    Pointer Taken = std::move(Found->second);
+    Map.erase(Found);
+    return Taken;
+  }
 
   ReplyQueueThread *slow, *fast;
 
@@ -425,6 +457,7 @@ private:
   cl::CommandQueue *findCommandQueue(uint32_t id);
   void updateKernelArgMDFromSPIRV(ArgumentInfo_t &MD,
                                   const SPIRVParser::OCLArgTypeInfo &AInfo);
+  bool takeBuffer(BufferId_t Id, clBufferPtr &Buffer);
   int createBufferFromSVMRegion(BufferId_t BufferID, size_t Size,
                                 cl_mem_flags Flags, void *HostPtr,
                                 void **DeviceAddr);
@@ -443,27 +476,35 @@ cl::Buffer *SharedCLContext::findBuffer(uint32_t id) {
   return (search == BufferIDmap.end() ? nullptr : search->second.get());
 }
 
+// Moves a buffer out of the map, so that it can be released without the mutex.
+bool SharedCLContext::takeBuffer(BufferId_t Id, clBufferPtr &Buffer) {
+  std::unique_lock<std::mutex> Lock(BufferMapMutex);
+  auto Found = BufferIDmap.find(Id);
+  if (Found == BufferIDmap.end())
+    return false;
+  Buffer = std::move(Found->second);
+  BufferIDmap.erase(Found);
+  return true;
+}
+
 cl::Image *SharedCLContext::findImage(uint32_t id) {
-  auto search = ImageIDmap.find(id);
-  return (search == ImageIDmap.end() ? nullptr : search->second.get());
+  return findObject(ImageIDmap, id);
 }
 
 clKernelStruct *SharedCLContext::findKernel(uint32_t id) {
-  auto search = KernelIDmap.find(id);
-  return (search == KernelIDmap.end() ? nullptr : search->second.get());
+  return findObject(KernelIDmap, id);
 }
 
 CommandBuffer *SharedCLContext::findCommandBuffer(uint32_t id) {
-  auto search = CommandBufferIDmap.find(id);
-  return (search == CommandBufferIDmap.end() ? nullptr : search->second.get());
+  return findObject(CommandBufferIDmap, id);
 }
 
 cl::Sampler *SharedCLContext::findSampler(uint32_t id) {
-  auto search = SamplerIDmap.find(id);
-  return (search == SamplerIDmap.end() ? nullptr : search->second.get());
+  return findObject(SamplerIDmap, id);
 }
 
 cl::CommandQueue *SharedCLContext::findCommandQueue(uint32_t id) {
+  std::unique_lock<std::mutex> Lock(ObjectMapMutex);
   auto cq_search = QueueIDMap.find(id);
   return (cq_search == QueueIDMap.end() ? nullptr : cq_search->second.get());
 }
@@ -667,7 +708,7 @@ SharedCLContext::SharedCLContext(cl::Platform *p, unsigned pid,
     QueueIDMap[DEFAULT_QUE_ID + i] = clCommandQueuePtr(new cl::CommandQueue(
         ContextWithAllDevices, CLDevices[i])); // TODO QUEUE_PROPERTIES
     QueueMap[DEFAULT_QUE_ID + i] =
-        CommandQueueUPtr(new CommandQueue(this, (DEFAULT_QUE_ID + i), i, s, f));
+        CommandQueuePtr(new CommandQueue(this, (DEFAULT_QUE_ID + i), i, s, f));
   }
 
 #if !defined(CLANGCC) || !defined(ENABLE_SPIRV) || !defined(HAVE_LLVM_SPIRV)
@@ -857,8 +898,11 @@ void SharedCLContext::queuedPush(Request *req) {
   {
     std::unique_lock<std::mutex> lock(MainMutex);
     // TODO reply fail
-    assert(QueueIDMap.find(cq_id) != QueueIDMap.end());
-    CommandQueue *cq = QueueMap[cq_id].get();
+    CommandQueuePtr cq;
+    {
+      std::unique_lock<std::mutex> Lock(ObjectMapMutex);
+      cq = QueueMap[cq_id];
+    }
     assert(cq != nullptr);
     cq->push(req);
   }
@@ -880,8 +924,14 @@ void SharedCLContext::notifyEvent(uint64_t id, cl_int status) {
   }
 
   // Go through pending commands and unblock any that depend on this event
-  for (auto &q : QueueMap) {
-    q.second->notify({id, Evt});
+  std::vector<CommandQueuePtr> Queues;
+  {
+    std::unique_lock<std::mutex> Lock(ObjectMapMutex);
+    for (auto &q : QueueMap)
+      Queues.push_back(q.second);
+  }
+  for (CommandQueuePtr &Queue : Queues) {
+    Queue->notify({id, Evt});
   }
 }
 
@@ -1262,12 +1312,12 @@ int SharedCLContext::createQueue(uint32_t queue_id, uint32_t dev_id) {
     return err;
   }
 
-  CommandQueueUPtr que(new CommandQueue(this, queue_id, dev_id, slow, fast));
+  CommandQueuePtr que(new CommandQueue(this, queue_id, dev_id, slow, fast));
 
   {
     std::unique_lock<std::mutex> lock(MainMutex);
-    QueueIDMap[queue_id] = p;
-    QueueMap[queue_id] = std::move(que);
+    storeObject(QueueIDMap, queue_id, p);
+    storeObject(QueueMap, queue_id, std::move(que));
   }
   POCL_MSG_PRINT_INFO("P %u Create Queue %" PRIu32 "\n", plat_id, queue_id);
   return 0;
@@ -1276,12 +1326,11 @@ int SharedCLContext::createQueue(uint32_t queue_id, uint32_t dev_id) {
 int SharedCLContext::freeQueue(uint32_t queue_id) {
   {
     std::unique_lock<std::mutex> lock(MainMutex);
-    if (QueueMap.find(queue_id) == QueueMap.end()) {
+    if (takeObject(QueueMap, queue_id) == nullptr) {
       POCL_MSG_ERR("P %u Free Queue %" PRIu32 "\n", plat_id, queue_id);
       return CL_INVALID_COMMAND_QUEUE;
     }
-    QueueMap.erase(queue_id);
-    QueueIDMap.erase(queue_id);
+    takeObject(QueueIDMap, queue_id);
   }
   POCL_MSG_PRINT_INFO("P %u Free Queue %" PRIu32 "\n", plat_id, queue_id);
   return 0;
@@ -2117,7 +2166,7 @@ int SharedCLContext::createKernel(uint32_t kernel_id, uint32_t program_id,
   POCL_MSG_PRINT_INFO("P %u Create Kernel %" PRIu32 " / %s in program %" PRIu32
                       "\n",
                       plat_id, kernel_id, name, program_id);
-  assert(KernelIDmap.find(kernel_id) == KernelIDmap.end());
+  assert(findKernel(kernel_id) == nullptr);
 
   clProgramStruct *program = nullptr;
   cl::Program *p = nullptr;
@@ -2166,7 +2215,7 @@ int SharedCLContext::createKernel(uint32_t kernel_id, uint32_t program_id,
 
   {
     std::unique_lock<std::mutex> lock(MainMutex);
-    KernelIDmap[kernel_id] = std::move(kernel);
+    storeObject(KernelIDmap, kernel_id, std::move(kernel));
   }
 
   return CL_SUCCESS;
@@ -2175,7 +2224,7 @@ int SharedCLContext::createKernel(uint32_t kernel_id, uint32_t program_id,
 int SharedCLContext::freeKernel(uint32_t kernel_id) {
   {
     std::unique_lock<std::mutex> lock(MainMutex);
-    if (KernelIDmap.erase(kernel_id) == 0) {
+    if (takeObject(KernelIDmap, kernel_id) == nullptr) {
       POCL_MSG_ERR("P %u Free Kernel %" PRIu32 "\n", plat_id, kernel_id);
       return CL_INVALID_KERNEL;
     }
@@ -2216,7 +2265,10 @@ int SharedCLContext::createCommandBuffer(
   std::vector<cl::CommandQueue> Queues;
   Queues.reserve(QueueList.size());
   for (uint32_t Id : QueueList) {
-    Queues.push_back(*QueueIDMap.at(Id).get());
+    cl::CommandQueue *Queue = findCommandQueue(Id);
+    if (Queue == nullptr)
+      return CL_INVALID_COMMAND_QUEUE;
+    Queues.push_back(*Queue);
   }
 
   // Fall back to emulated command buffers if the needed configuration is not
@@ -2459,7 +2511,7 @@ int SharedCLContext::createCommandBuffer(
 
   {
     std::unique_lock<std::mutex> lock(MainMutex);
-    CommandBufferIDmap.insert({CmdBufId, std::move(B)});
+    storeObject(CommandBufferIDmap, CmdBufId, std::move(B));
   }
   return 0;
 }
@@ -2467,7 +2519,7 @@ int SharedCLContext::createCommandBuffer(
 int SharedCLContext::freeCommandBuffer(uint32_t CmdBufId) {
   {
     std::unique_lock<std::mutex> lock(MainMutex);
-    if (CommandBufferIDmap.erase(CmdBufId) == 0) {
+    if (takeObject(CommandBufferIDmap, CmdBufId) == nullptr) {
       POCL_MSG_ERR("P %u Free Command Buffer %" PRIu32 "\n", plat_id, CmdBufId);
       return CL_INVALID_COMMAND_BUFFER_KHR;
     }
@@ -2492,7 +2544,7 @@ int SharedCLContext::createSampler(uint32_t sampler_id, uint32_t normalized,
 
   {
     std::unique_lock<std::mutex> lock(MainMutex);
-    SamplerIDmap[sampler_id] = std::move(sam);
+    storeObject(SamplerIDmap, sampler_id, std::move(sam));
   }
   POCL_MSG_PRINT_INFO("P %u Create Sampler %" PRIu32 "\n", plat_id, sampler_id);
   return 0;
@@ -2501,7 +2553,7 @@ int SharedCLContext::createSampler(uint32_t sampler_id, uint32_t normalized,
 int SharedCLContext::freeSampler(uint32_t sampler_id) {
   {
     std::unique_lock<std::mutex> lock(MainMutex);
-    if (SamplerIDmap.erase(sampler_id) == 0) {
+    if (takeObject(SamplerIDmap, sampler_id) == nullptr) {
       POCL_MSG_ERR("P %u Free Sampler %" PRIu32 "\n", plat_id, sampler_id);
       return CL_INVALID_MEM_OBJECT;
     }
@@ -2574,7 +2626,7 @@ int SharedCLContext::createImage(uint32_t image_id, uint32_t flags,
 
   {
     std::unique_lock<std::mutex> lock(MainMutex);
-    ImageIDmap[image_id] = std::move(img);
+    storeObject(ImageIDmap, image_id, std::move(img));
   }
   POCL_MSG_PRINT_INFO("P %u Create Image %" PRIu32 "\n", plat_id, image_id);
   return 0;
@@ -2584,7 +2636,7 @@ int SharedCLContext::freeImage(uint32_t image_id) {
   CHECK_IMAGE_SUPPORT();
   {
     std::unique_lock<std::mutex> lock(MainMutex);
-    if (ImageIDmap.erase(image_id) == 0) {
+    if (takeObject(ImageIDmap, image_id) == nullptr) {
       POCL_MSG_ERR("P %u Free Image %" PRIu32 "\n", plat_id, image_id);
       return CL_INVALID_MEM_OBJECT;
     }
@@ -2803,6 +2855,7 @@ int SharedCLContext::freeBuffer(BufferId_t BufferId, bool IsSVMFree) {
       assert(Buf != nullptr);
 
       BufHostPtr = Buf->getInfo<CL_MEM_HOST_PTR>();
+      std::unique_lock<std::mutex> Lock(BufferMapMutex);
       if (SVMShadowBufferIDMap.find(Buf->getInfo<CL_MEM_HOST_PTR>()) !=
               SVMShadowBufferIDMap.end() &&
           SVMShadowBufferIDMap[BufHostPtr] == BufferId) {
@@ -2814,7 +2867,8 @@ int SharedCLContext::freeBuffer(BufferId_t BufferId, bool IsSVMFree) {
           DeviceSVMAddrToFree != nullptr ? ", owner" : "");
     }
 
-    if (!IsSVMFree && BufferIDmap.erase(BufferId) == 0) {
+    clBufferPtr Released;
+    if (!IsSVMFree && !takeBuffer(BufferId, Released)) {
       POCL_MSG_ERR("Did not find the book keeping subbuffer to free at %p (buf "
                    "id %zu).\n",
                    BufHostPtr, BufferId);
@@ -2840,6 +2894,7 @@ int SharedCLContext::freeBuffer(BufferId_t BufferId, bool IsSVMFree) {
             DeviceSVMAddrToFree);
         return 0;
       }
+      std::unique_lock<std::mutex> Lock(BufferMapMutex);
       SVMShadowBufferIDMap.erase(BufHostPtr);
     }
     return 0;
@@ -2847,12 +2902,15 @@ int SharedCLContext::freeBuffer(BufferId_t BufferId, bool IsSVMFree) {
     POCL_MSG_PRINT_MEMORY("P %u Freeing a cl_mem buffer id %zu\n", plat_id,
                           BufferId);
 
-    if (BufferIDmap.erase(BufferId) == 0) {
+    clBufferPtr Released;
+    if (!takeBuffer(BufferId, Released)) {
       POCL_MSG_ERR("P %u Unable to free cl_mem Buffer %" PRIu64 "\n", plat_id,
                    BufferId);
       return CL_INVALID_MEM_OBJECT;
     }
     // Free the possible RDMA backing store for the buffer.
+    Released.reset();
+    std::unique_lock<std::mutex> Lock(BufferMapMutex);
     if (SVMBackingStoreMap.find(BufferId) != SVMBackingStoreMap.end()) {
       clSVMFree(ContextWithAllDevices.get(), SVMBackingStoreMap[BufferId]);
       SVMBackingStoreMap.erase(BufferId);

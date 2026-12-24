@@ -101,7 +101,7 @@ private:
   void CopyImage2Image(uint32_t queue_id, Request *req, Reply *rep);
 };
 
-typedef std::unique_ptr<CommandQueue> CommandQueueUPtr;
+typedef std::shared_ptr<CommandQueue> CommandQueuePtr;
 
 #ifdef __GNUC__
 #pragma GCC visibility pop
