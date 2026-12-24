@@ -3237,6 +3237,9 @@ pocl_remote_get_device_info_ext (cl_device_id device,
       }
     }
 
+  /* Zero would mean all of them. */
+  POCL_RETURN_ERROR_COND ((param_name == 0), CL_INVALID_VALUE);
+
   return pocl_network_fetch_devinfo (device, param_name, param_value_size,
                                      param_value, param_value_size_ret);
 }

@@ -2400,20 +2400,17 @@ pocl_network_fetch_devinfo (cl_device_id device,
 
   if (specific_info != 0)
     {
-      if (devinfo->specific_info_size == 0)
-        return CL_INVALID_VALUE;
+      size_t size = devinfo->specific_info_size;
+      cl_int err = CL_SUCCESS;
+      if (size == 0 || (param_value != NULL && param_value_size < size))
+        err = CL_INVALID_VALUE;
+      else if (param_value != NULL)
+        memcpy (param_value, &devinfo->specific_info_data, size);
 
-      if (param_value != NULL)
-        {
-          if (param_value_size != devinfo->specific_info_size)
-            return CL_INVALID_VALUE;
-          memcpy (param_value, &devinfo->specific_info_data,
-                  devinfo->specific_info_size);
-        }
-
-      if (param_value_size_ret != NULL)
-        *param_value_size_ret = devinfo->specific_info_size;
-      return CL_SUCCESS;
+      if (err == CL_SUCCESS && param_value_size_ret != NULL)
+        *param_value_size_ret = size;
+      free (devinfo);
+      return err;
     }
 
   device->host_unified_memory = 0;
@@ -2563,6 +2560,7 @@ pocl_network_fetch_devinfo (cl_device_id device,
   D (native_vector_width_long);
   D (native_vector_width_float);
   D (native_vector_width_double);
+  D (native_vector_width_half);
 
   D (preferred_vector_width_char);
   D (preferred_vector_width_short);
@@ -2570,8 +2568,8 @@ pocl_network_fetch_devinfo (cl_device_id device,
   D (preferred_vector_width_long);
   D (preferred_vector_width_float);
   D (preferred_vector_width_double);
+  D (preferred_vector_width_half);
 
-  D (printf_buffer_size);
   D (profiling_timer_resolution);
 
   D (host_unified_memory);
@@ -2618,6 +2616,68 @@ pocl_network_fetch_devinfo (cl_device_id device,
 
   /*  LLVM triple + cpu type => for compilation; build hash => for binaries */
   free (devinfo);
+
+  if (device->builtin_kernel_list && *device->builtin_kernel_list)
+    {
+      /* Semicolons separate the names, and one may follow the last name. */
+      const char *list = device->builtin_kernel_list;
+      device->num_builtin_kernels = list[strlen (list) - 1] != ';';
+      for (; *list; ++list)
+        device->num_builtin_kernels += *list == ';';
+      pocl_setup_builtin_kernels_with_version (device);
+    }
+
+  /* The rest, one by one. What an older device does not know stays zero. */
+#define FETCH(PARAM, MEMBER)                                                  \
+  pocl_network_fetch_devinfo (device, PARAM, sizeof (device->MEMBER),         \
+                              &device->MEMBER, NULL)
+  FETCH (CL_DEVICE_PRINTF_BUFFER_SIZE, printf_buffer_size);
+  if (device->image_support)
+    FETCH (CL_DEVICE_MAX_READ_WRITE_IMAGE_ARGS, max_read_write_image_args);
+  if (dev_ver_major >= 2)
+    {
+      FETCH (CL_DEVICE_MAX_GLOBAL_VARIABLE_SIZE, global_var_max_size);
+      FETCH (CL_DEVICE_GLOBAL_VARIABLE_PREFERRED_TOTAL_SIZE,
+             global_var_pref_size);
+      FETCH (CL_DEVICE_SUB_GROUP_INDEPENDENT_FORWARD_PROGRESS,
+             sub_group_independent_forward_progress);
+    }
+  if (dev_ver_major >= 3)
+    {
+      FETCH (CL_DEVICE_ATOMIC_MEMORY_CAPABILITIES, atomic_memory_capabilities);
+      FETCH (CL_DEVICE_ATOMIC_FENCE_CAPABILITIES, atomic_fence_capabilities);
+      FETCH (CL_DEVICE_NON_UNIFORM_WORK_GROUP_SUPPORT,
+             non_uniform_work_group_support);
+      FETCH (CL_DEVICE_WORK_GROUP_COLLECTIVE_FUNCTIONS_SUPPORT,
+             wg_collective_func_support);
+      FETCH (CL_DEVICE_GENERIC_ADDRESS_SPACE_SUPPORT, generic_as_support);
+      FETCH (CL_DEVICE_PREFERRED_WORK_GROUP_SIZE_MULTIPLE,
+             preferred_wg_size_multiple);
+      char passed_cts[128];
+      if (pocl_network_fetch_devinfo (
+            device, CL_DEVICE_LATEST_CONFORMANCE_VERSION_PASSED,
+            sizeof (passed_cts), passed_cts, NULL)
+          == CL_SUCCESS)
+        device->version_of_latest_passed_cts = strdup (passed_cts);
+    }
+  if (strstr (device->extensions, "cl_khr_integer_dot_product"))
+    {
+      FETCH (CL_DEVICE_INTEGER_DOT_PRODUCT_CAPABILITIES_KHR, dot_product_caps);
+      FETCH (CL_DEVICE_INTEGER_DOT_PRODUCT_ACCELERATION_PROPERTIES_8BIT_KHR,
+             dot_product_accel_props_8bit);
+      FETCH (
+        CL_DEVICE_INTEGER_DOT_PRODUCT_ACCELERATION_PROPERTIES_4x8BIT_PACKED_KHR,
+        dot_product_accel_props_4x8bit);
+    }
+  if (strstr (device->extensions, "cl_ext_float_atomics"))
+    {
+      FETCH (CL_DEVICE_SINGLE_FP_ATOMIC_CAPABILITIES_EXT,
+             single_fp_atomic_caps);
+      FETCH (CL_DEVICE_DOUBLE_FP_ATOMIC_CAPABILITIES_EXT,
+             double_fp_atomic_caps);
+      FETCH (CL_DEVICE_HALF_FP_ATOMIC_CAPABILITIES_EXT, half_fp_atomic_caps);
+    }
+#undef FETCH
   return 0;
 }
 
