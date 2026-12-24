@@ -54,7 +54,7 @@
   int err = 0;
 
 #define EVENT_TIMING_POST(msg)                                                 \
-  if (ev_id != 0) {                                                            \
+  if (ev_id != 0 && err == CL_SUCCESS) {                                       \
     std::unique_lock<std::mutex> lock(EventmapMutex);                          \
     auto map_result = Eventmap.insert({ev_id, event});                         \
     if (!map_result.second) {                                                  \
@@ -3364,7 +3364,7 @@ int SharedCLContext::runKernel(
              : cl::NDRange((*local)[0], (*local)[1], (*local)[2])),
         &Dependencies, &event);
   }
-  {
+  if (err == CL_SUCCESS) {
     std::unique_lock<std::mutex> lock(EventmapMutex);
     auto map_result = Eventmap.insert({ev_id, event});
     if (!map_result.second) {

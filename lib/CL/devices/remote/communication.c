@@ -833,6 +833,12 @@ finish_running_cmd (remote_server_data_t *server,
           rdma_unregister_mem_region (running_cmd->rdma_region);
         }
 #endif
+      if (running_cmd->reply.failed)
+        {
+          pocl_remote_event_data_t *e_d = (pocl_remote_event_data_t *)e->data;
+          cl_int details = (cl_int)running_cmd->reply.fail_details;
+          e_d->error = details < 0 ? details : CL_FAILED;
+        }
       running_cmd->data.async.cb (running_cmd->data.async.arg,
                                   running_cmd->data.async.node,
                                   running_cmd->reply.data_size);

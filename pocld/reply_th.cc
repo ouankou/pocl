@@ -281,7 +281,10 @@ void ReplyQueueThread::writeThread() {
       TP_MSG_SENT(reply->rep.msg_id, reply->rep.did, reply->rep.failed,
                   reply->rep.message_type);
 
-      if (Completed->event()) {
+      // Commands that wait for this one must also know if it has failed at once
+      // and never had an event.
+      if (Completed->event() ||
+          (Completed->rep.failed && Completed->req->Body.event_id != 0)) {
         virtualContext->notifyEvent(Completed->req->Body.event_id, Status);
 
         if (!Completed->req->Body.skip_peer_notify) {

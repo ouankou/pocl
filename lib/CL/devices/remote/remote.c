@@ -1587,6 +1587,12 @@ pocl_remote_submit (_cl_command_node *node, cl_command_queue cq)
   e->data = (void *)e_d;
 
   node->state = POCL_COMMAND_READY;
+  if (e->failed_dependency)
+    {
+      POCL_UNLOCK_OBJ (e);
+      pocl_update_event_failed (CL_FAILED, NULL, 0, e, NULL);
+      return;
+    }
   if (remote_command_is_ready (node->sync.event.event))
     {
       pocl_update_event_submitted (node->sync.event.event);
@@ -1643,7 +1649,9 @@ pocl_remote_notify (cl_device_id device, cl_event event, cl_event finished)
   POCL_MSG_PRINT_EVENTS ("remote: notify finished event %lu to event %lu \n",
                          finished->id, event->id);
 
-  if (finished->status < CL_COMPLETE)
+  /* If the server already has the command, it reports the failure, too. */
+  if ((finished->status < CL_COMPLETE || event->failed_dependency)
+      && event->status == CL_QUEUED)
     {
       /* Unlock the finished event in order to prevent a lock order violation
        * with the command queue that will be locked during
@@ -1734,11 +1742,12 @@ remote_finish_command (void *arg, _cl_command_node *node,
   _cl_command_t *cmd = &node->command;
   remote_device_data_t *d = arg;
   cl_mem m = NULL;
+  int failed = ((pocl_remote_event_data_t *)event->data)->error != CL_SUCCESS;
 
   switch (node->type)
     {
     case CL_COMMAND_READ_BUFFER:
-      if (extra_rep_bytes < node->command.read.size)
+      if (!failed && extra_rep_bytes < node->command.read.size)
         {
           m = node->command.read.src;
           POCL_LOCK_OBJ (m);
@@ -1750,7 +1759,7 @@ remote_finish_command (void *arg, _cl_command_node *node,
       break;
 
     case CL_COMMAND_MAP_BUFFER:
-      if (extra_rep_bytes < node->command.map.mapping->size)
+      if (!failed && extra_rep_bytes < node->command.map.mapping->size)
         {
           m = node->command.map.buffer;
           POCL_LOCK_OBJ (m);
@@ -2833,6 +2842,8 @@ remote_start_command (remote_device_data_t *d, _cl_command_node *node)
 
   if (POCL_ATOMIC_LOAD_PTR (cq->device->available) == CL_FALSE)
     {
+      ((pocl_remote_event_data_t *)event->data)->error
+        = CL_DEVICE_NOT_AVAILABLE;
       node->state = POCL_COMMAND_FAILED;
       goto EARLY_FINISH;
     }
@@ -3154,13 +3165,13 @@ pocl_remote_driver_pthread (void *cldev)
           strcat (msg, cstr);
 
           /* update event status */
-          if (finished->state == POCL_COMMAND_READY)
+          cl_int status = ((pocl_remote_event_data_t *)event->data)->error;
+          if (status == CL_SUCCESS)
             {
               POCL_UPDATE_EVENT_COMPLETE_MSG (event, msg);
             }
           else
             {
-              cl_int status = CL_FAILED;
               if (POCL_ATOMIC_LOAD_PTR (event->queue->device->available)
                   == CL_FALSE)
                 status = CL_DEVICE_NOT_AVAILABLE;
