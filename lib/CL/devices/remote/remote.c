@@ -3222,6 +3222,18 @@ pocl_remote_get_device_info_ext (cl_device_id device,
           pocl_remote_get_traffic_stats (param_value, device));
       }
 
+    /* The server's list has its own pointers. */
+    case CL_DEVICE_COMMAND_BUFFER_NUM_SYNC_DEVICES_KHR:
+      POCL_RETURN_GETINFO (cl_uint, 1);
+
+    case CL_DEVICE_COMMAND_BUFFER_SYNC_DEVICES_KHR:
+      {
+        cl_device_id root = device;
+        while (root->parent_device)
+          root = root->parent_device;
+        POCL_RETURN_GETINFO_ARRAY (cl_device_id, 1, &root);
+      }
+
     case CL_DEVICE_REMOTE_SERVER_IP_POCL:
       {
         remote_device_data_t *dev_data = (remote_device_data_t *)device->data;
