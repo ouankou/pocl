@@ -123,7 +123,10 @@ POname(clGetProgramBuildInfo)(cl_program            program,
 
   case CL_PROGRAM_BUILD_GLOBAL_VARIABLE_TOTAL_SIZE:
     {
-      POCL_RETURN_GETINFO (size_t, program->global_var_total_size[device_i]);
+      /* These are in the order of the devices the program was built for. */
+      device_i = pocl_cl_device_built_index (program, device);
+      POCL_RETURN_GETINFO (
+        size_t, device_i < 0 ? 0 : program->global_var_total_size[device_i]);
     }
   }
   
