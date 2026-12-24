@@ -2521,7 +2521,10 @@ int SharedCLContext::createImage(uint32_t image_id, uint32_t flags,
                                  uint32_t row_pitch, uint32_t slice_pitch) {
 
   CHECK_IMAGE_SUPPORT();
-  flags = flags & (cl_bitfield)(~(CL_MEM_USE_HOST_PTR | CL_MEM_COPY_HOST_PTR));
+  // The client checks what its program may do. The driver itself always needs
+  // to read and write.
+  flags = flags & (cl_bitfield)(CL_MEM_READ_WRITE | CL_MEM_WRITE_ONLY |
+                                CL_MEM_READ_ONLY);
 
   POCL_MSG_PRINT_GENERAL("P %u Create Image || order %" PRIu32 " || "
                          "dtype %" PRIu32 " || type %" PRIu32 " || "
