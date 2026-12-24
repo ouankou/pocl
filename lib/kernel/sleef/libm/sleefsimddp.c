@@ -2713,8 +2713,12 @@ static CONST dd2 gammak(vdouble a) {
 
 EXPORT CONST vdouble xtgamma_u1(vdouble a) {
   dd2 d = gammak(a);
+  // Near a whole negative number, d.b is large. Without the scaling by 2^512,
+  // a denormal exp would already have lost bits that the product needs.
+  vopmask oscale = vlt_vo_vd_vd(d.a.x, vcast_vd_d(-300));
+  d.a = vsel_vd2_vo_vd2_vd2(oscale, ddadd2_vd2_vd2_vd2(d.a, vcast_vd2_d_d(354.891356446692, 1.1873519686893054e-14)), d.a); // log(2^512)
   vdouble2 y = ddmul_vd2_vd2_vd2(expk2(d.a), d.b);
-  vdouble r = vadd_vd_vd_vd(y.x, y.y);
+  vdouble r = vmul_vd_vd_vd(vadd_vd_vd_vd(y.x, y.y), vsel_vd_vo_d_d(oscale, 7.4583407312002067e-155, 1)); // 2^-512
   vopmask o;
 
   o = vor_vo_vo_vo(vor_vo_vo_vo(veq_vo_vd_vd(a, vcast_vd_d(-SLEEF_INFINITY)),

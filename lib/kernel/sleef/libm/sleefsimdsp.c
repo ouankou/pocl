@@ -2230,8 +2230,12 @@ static CONST df2 gammafk(vfloat a) {
 
 EXPORT CONST vfloat xtgammaf_u1(vfloat a) {
   df2 d = gammafk(a);
+  // Near a whole negative number, d.b is large. Without the scaling by 2^64,
+  // a denormal exp would already have lost bits that the product needs.
+  vopmask oscale = vlt_vo_vf_vf(d.a.x, vcast_vf_f(-40));
+  d.a = vsel_vf2_vo_vf2_vf2(oscale, dfadd2_vf2_vf2_vf2(d.a, vcast_vf2_f_f(44.361419677734375f, -1.2189786957605975e-07f)), d.a); // log(2^64)
   vfloat2 y = dfmul_vf2_vf2_vf2(expk2f(d.a), d.b);
-  vfloat r = vadd_vf_vf_vf(y.x, y.y);
+  vfloat r = vmul_vf_vf_vf(vadd_vf_vf_vf(y.x, y.y), vsel_vf_vo_f_f(oscale, 5.42101086242752217e-20f, 1)); // 2^-64
   vopmask o;
 
   o = vor_vo_vo_vo(vor_vo_vo_vo(veq_vo_vf_vf(a, vcast_vf_f(-SLEEF_INFINITYf)),

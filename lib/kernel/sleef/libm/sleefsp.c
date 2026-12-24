@@ -2013,8 +2013,15 @@ static CONST df2 gammafk(float a) {
 
 EXPORT CONST float xtgammaf_u1(float a) {
   df2 d = gammafk(a);
+  // Near a whole negative number, d.b is large. Without the scaling by 2^64,
+  // a denormal exp would already have lost bits that the product needs.
+  float scale = 1;
+  if (d.a.x < -40) {
+    d.a = dfadd2_f2_f2_f2(d.a, df(44.361419677734375f, -1.2189786957605975e-07f)); // log(2^64)
+    scale = 5.42101086242752217e-20f; // 2^-64
+  }
   Sleef_float2 y = dfmul_f2_f2_f2(expk2f(d.a), d.b);
-  float r = y.x + y.y;
+  float r = (y.x + y.y) * scale;
   r = (a == -SLEEF_INFINITYf || (a < 0 && xisintf(a)) || (xisnumberf(a) && a < 0 && xisnanf(r))) ? SLEEF_NANf : r;
   r = ((a == SLEEF_INFINITYf || xisnumberf(a)) && a >= -FLT_MIN && (a == 0 || a > 36 || xisnanf(r))) ? mulsignf(SLEEF_INFINITYf, a) : r;
   return r;

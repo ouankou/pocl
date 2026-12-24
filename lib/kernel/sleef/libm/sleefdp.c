@@ -2222,8 +2222,15 @@ static CONST dd2 gammak(double a) {
 
 EXPORT CONST double xtgamma_u1(double a) {
   dd2 d = gammak(a);
+  // Near a whole negative number, d.b is large. Without the scaling by 2^512,
+  // a denormal exp would already have lost bits that the product needs.
+  double scale = 1;
+  if (d.a.x < -300) {
+    d.a = ddadd2_d2_d2_d2(d.a, dd(354.891356446692, 1.1873519686893054e-14)); // log(2^512)
+    scale = 7.4583407312002067e-155; // 2^-512
+  }
   Sleef_double2 y = ddmul_d2_d2_d2(expk2(d.a), d.b);
-  double r = y.x + y.y;
+  double r = (y.x + y.y) * scale;
   r = (a == -SLEEF_INFINITY || (a < 0 && xisint(a)) || (xisnumber(a) && a < 0 && xisnan(r))) ? SLEEF_NAN : r;
   r = ((a == SLEEF_INFINITY || xisnumber(a)) && a >= -DBL_MIN && (a == 0 || a > 200 || xisnan(r))) ? mulsign(SLEEF_INFINITY, a) : r;
   return r;
