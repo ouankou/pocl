@@ -945,6 +945,8 @@ void PoclDaemon::readAllClientSocketsThread() {
                       auto cit = ClientSessions.find(Session);
                       assert(cit != ClientSessions.end());
 
+                      OpenClientConnections.at(i)->configure(
+                          R->Body.m.get_session.fast_socket);
                       ReplyMsg_t Reply = {};
                       Reply.message_type =
                           MessageType_CreateOrAttachSessionReply;
