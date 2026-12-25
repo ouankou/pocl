@@ -940,7 +940,12 @@ void VirtualCLContext::BuildOrLinkProgram(Request *req, Reply *rep,
     // write metadata
     assert(ProgramContexts.size() > 0);
     size_t kernel_meta_size = 0;
-    ProgramContexts[0]->writeKernelMeta(id, Buf, &kernel_meta_size);
+    std::vector<std::pair<SharedContextBase *, uint32_t>> Devices;
+    for (j = 0; j < m.num_devices; ++j) {
+      uint32_t Platform = m.platforms[j], Device = m.devices[j];
+      Devices.emplace_back(SharedContextList[Platform], Device);
+    }
+    ProgramContexts[0]->writeKernelMeta(id, Buf, &kernel_meta_size, Devices);
     POCL_MSG_PRINT_GENERAL("Kernel meta size: %" PRIuS " \n", kernel_meta_size);
   }
 

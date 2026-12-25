@@ -2773,6 +2773,28 @@ pocl_network_free_buffer (remote_device_data_t *ddata, uint64_t mem_id,
   buf += len;                                                                 \
   assert ((size_t)(buf - buffer) <= (size_t)nc.reply.data_size)
 
+/**
+ * The server describes its devices in the order of the build request. Returns
+ * the program's index of the n-th one that has the same server as device_i.
+ */
+static cl_uint
+nth_device_of_server (cl_program program, size_t device_i, uint32_t n)
+{
+  cl_device_id device = program->devices[device_i];
+  cl_uint k;
+  for (k = 0; k < program->num_devices; ++k)
+    {
+      cl_device_id other = program->devices[k];
+      if (strcmp (other->ops->device_name, device->ops->device_name) == 0
+          && ((remote_device_data_t *)other->data)->server
+               == ((remote_device_data_t *)device->data)->server
+          && n-- == 0)
+        break;
+    }
+  return k;
+}
+
+/** Called for one device, sets the values of all those on the same server. */
 cl_int
 pocl_network_setup_metadata (char *buffer,
                              size_t total_size,
@@ -2863,7 +2885,6 @@ pocl_network_setup_metadata (char *buffer,
           }
         }
 
-      remote_device_data_t *d = program->devices[device_i]->data;
       uint32_t num_devices;
       READ_BYTES_SIZE (num_devices, total_size);
       for (j = 0; j < num_devices; ++j)
@@ -2880,9 +2901,21 @@ pocl_network_setup_metadata (char *buffer,
           READ_BYTES_SIZE (temp_dev.private_mem_size, total_size);
           READ_BYTES_SIZE (temp_dev.spill_mem_size, total_size);
 
-          if (j == d->remote_device_index)
-            p[i].devices[device_i] = temp_dev;
+          cl_uint k = nth_device_of_server (program, device_i, j);
+          if (k < program->num_devices)
+            p[i].devices[k] = temp_dev;
         }
+    }
+
+  uint32_t num_devices;
+  READ_BYTES_SIZE (num_devices, total_size);
+  for (j = 0; j < num_devices; ++j)
+    {
+      uint64_t globals_size;
+      READ_BYTES_SIZE (globals_size, total_size);
+      cl_uint k = nth_device_of_server (program, device_i, j);
+      if (k < program->num_devices)
+        program->global_var_total_size[k] = globals_size;
     }
 
   return CL_SUCCESS;

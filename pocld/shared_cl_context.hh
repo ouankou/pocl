@@ -26,6 +26,7 @@
 #include <CL/opencl.hpp>
 
 #include "common.hh"
+#include "common_cl.hh"
 
 #ifndef POCL_REMOTE_SHARED_CL_HH
 #define POCL_REMOTE_SHARED_CL_HH
@@ -53,8 +54,21 @@ public:
 
   virtual VirtualContextBase *parentVCtx() const = 0;
 
-  virtual int writeKernelMeta(uint32_t ProgramID, std::vector<uint8_t> &Buffer,
-                              size_t *Written) = 0;
+  /// Writes the metadata of the program's kernels, and what \p Devices say
+  /// about the program, in this order. They are pairs of a context, which may
+  /// belong to another platform, and the device's index in it.
+  virtual int writeKernelMeta(
+      uint32_t ProgramID, std::vector<uint8_t> &Buffer, size_t *Written,
+      const std::vector<std::pair<SharedContextBase *, uint32_t>> &Devices) = 0;
+
+  /// Returns what a device says about a kernel, or zeros if it is not known.
+  virtual clKernelDeviceMetadata kernelDeviceMeta(uint32_t ProgramID,
+                                                  const char *KernelName,
+                                                  uint32_t DeviceIndex) = 0;
+
+  /// Returns the size of the program's global variables on a device.
+  virtual uint64_t globalVariablesSize(uint32_t ProgramID,
+                                       uint32_t DeviceIndex) = 0;
 
   virtual std::vector<cl::Event> remapWaitlist(size_t num_events, uint64_t *ids,
                                                uint64_t dep) = 0;

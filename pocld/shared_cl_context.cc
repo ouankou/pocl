@@ -213,8 +213,17 @@ public:
 
   virtual bool alreadyProcessed(uint64_t id) override;
 
-  virtual int writeKernelMeta(uint32_t ProgramId, std::vector<uint8_t> &Buffer,
-                              size_t *Written) override;
+  virtual int writeKernelMeta(
+      uint32_t ProgramId, std::vector<uint8_t> &Buffer, size_t *Written,
+      const std::vector<std::pair<SharedContextBase *, uint32_t>> &Devices)
+      override;
+
+  virtual clKernelDeviceMetadata
+  kernelDeviceMeta(uint32_t ProgramId, const char *KernelName,
+                   uint32_t DeviceIndex) override;
+
+  virtual uint64_t globalVariablesSize(uint32_t ProgramId,
+                                       uint32_t DeviceIndex) override;
 
   virtual std::vector<cl::Event> remapWaitlist(size_t num_events, uint64_t *ids,
                                                uint64_t dep) override;
@@ -2058,9 +2067,46 @@ int SharedCLContext::freeProgram(uint32_t program_id) {
   return 0;
 }
 
-int SharedCLContext::writeKernelMeta(uint32_t ProgramId,
-                                     std::vector<uint8_t> &Buf,
-                                     size_t *Written) {
+clKernelDeviceMetadata SharedCLContext::kernelDeviceMeta(uint32_t ProgramId,
+                                                         const char *KernelName,
+                                                         uint32_t DeviceIndex) {
+  std::unique_lock<std::mutex> lock(MainMutex);
+  auto Program = ProgramIDmap.find(ProgramId);
+  if (Program == ProgramIDmap.end() || DeviceIndex >= CLDevices.size())
+    return {};
+  // The program may have fewer devices than the context, in another order.
+  const std::vector<cl::Device> &Devices = Program->second->devices;
+  size_t Index = 0;
+  while (Index < Devices.size() && Devices[Index]() != CLDevices[DeviceIndex]())
+    ++Index;
+  for (const clKernelMetadata &Kernel : Program->second->kernel_meta) {
+    if (Index < Kernel.DeviceMeta.size() &&
+        strcmp(Kernel.meta.name, KernelName) == 0)
+      return Kernel.DeviceMeta[Index];
+  }
+  return {};
+}
+
+uint64_t SharedCLContext::globalVariablesSize(uint32_t ProgramId,
+                                              uint32_t DeviceIndex) {
+  cl::Program *Program = nullptr;
+  {
+    std::unique_lock<std::mutex> lock(MainMutex);
+    auto Found = ProgramIDmap.find(ProgramId);
+    if (Found == ProgramIDmap.end() || DeviceIndex >= CLDevices.size())
+      return 0;
+    Program = Found->second->uptr.get();
+  }
+  cl_int Err;
+  uint64_t Size =
+      Program->getBuildInfo<CL_PROGRAM_BUILD_GLOBAL_VARIABLE_TOTAL_SIZE>(
+          CLDevices[DeviceIndex], &Err);
+  return Err == CL_SUCCESS ? Size : 0;
+}
+
+int SharedCLContext::writeKernelMeta(
+    uint32_t ProgramId, std::vector<uint8_t> &Buf, size_t *Written,
+    const std::vector<std::pair<SharedContextBase *, uint32_t>> &Devices) {
   clProgramStruct *p = nullptr;
   size_t old_size = Buf.size();
   {
@@ -2076,7 +2122,7 @@ int SharedCLContext::writeKernelMeta(uint32_t ProgramId,
   // assert (p->kernel_meta.size() > 0);
   std::vector<clKernelMetadata> &meta = p->kernel_meta;
   uint32_t num_kernels = meta.size();
-  uint32_t num_devices = p->devices.size();
+  uint32_t num_devices = Devices.size();
   uint64_t placeholder = 0;
 
   WRITE_BYTES(placeholder);
@@ -2091,15 +2137,24 @@ int SharedCLContext::writeKernelMeta(uint32_t ProgramId,
     }
 
     WRITE_BYTES(num_devices);
-    for (size_t j = 0; j < num_devices; ++j) {
-      WRITE_BYTES(meta[i].DeviceMeta[j].MaxSubgroups);
-      WRITE_BYTES(meta[i].DeviceMeta[j].CompileSubgroups);
-      WRITE_BYTES(meta[i].DeviceMeta[j].MaxWorkGroupSize);
-      WRITE_BYTES(meta[i].DeviceMeta[j].PreferredWgMultiple);
-      WRITE_BYTES(meta[i].DeviceMeta[j].LocalMemSize);
-      WRITE_BYTES(meta[i].DeviceMeta[j].PrivateMemSize);
-      WRITE_BYTES(meta[i].DeviceMeta[j].SpillMemSize);
+    for (const auto &Device : Devices) {
+      clKernelDeviceMetadata DeviceMeta = Device.first->kernelDeviceMeta(
+          ProgramId, meta[i].meta.name, Device.second);
+      WRITE_BYTES(DeviceMeta.MaxSubgroups);
+      WRITE_BYTES(DeviceMeta.CompileSubgroups);
+      WRITE_BYTES(DeviceMeta.MaxWorkGroupSize);
+      WRITE_BYTES(DeviceMeta.PreferredWgMultiple);
+      WRITE_BYTES(DeviceMeta.LocalMemSize);
+      WRITE_BYTES(DeviceMeta.PrivateMemSize);
+      WRITE_BYTES(DeviceMeta.SpillMemSize);
     }
+  }
+
+  WRITE_BYTES(num_devices);
+  for (const auto &Device : Devices) {
+    uint64_t GlobalsSize =
+        Device.first->globalVariablesSize(ProgramId, Device.second);
+    WRITE_BYTES(GlobalsSize);
   }
 
   *Written = (Buf.size() - old_size);
