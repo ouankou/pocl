@@ -2773,6 +2773,35 @@ pocl_network_free_buffer (remote_device_data_t *ddata, uint64_t mem_id,
   buf += len;                                                                 \
   assert ((size_t)(buf - buffer) <= (size_t)nc.reply.data_size)
 
+/** The size of OpenCL C's own types, or 0 for others, such as "my_type". */
+static unsigned
+scalar_or_vector_size (const char *name)
+{
+  static const struct
+  {
+    const char *name;
+    unsigned size;
+  } types[] = { { "char", 1 }, { "uchar", 1 }, { "short", 2 }, { "ushort", 2 },
+                { "half", 2 }, { "int", 4 },   { "uint", 4 },  { "float", 4 },
+                { "long", 8 }, { "ulong", 8 }, { "double", 8 } };
+  size_t length = strcspn (name, "0123456789");
+  unsigned width = 1;
+  if (name[length])
+    {
+      char *end;
+      width = strtoul (name + length, &end, 10);
+      if (*end
+          || (width != 2 && width != 3 && width != 4 && width != 8
+              && width != 16))
+        return 0;
+    }
+  for (size_t i = 0; i < sizeof (types) / sizeof (types[0]); ++i)
+    if (strlen (types[i].name) == length
+        && strncmp (types[i].name, name, length) == 0)
+      return types[i].size * (width == 3 ? 4 : width);
+  return 0;
+}
+
 cl_int
 pocl_network_setup_metadata (char *buffer,
                              size_t total_size,
@@ -2858,8 +2887,11 @@ pocl_network_setup_metadata (char *buffer,
             if (!p[i].arg_info[j].type_name)
               p[i].arg_info[j].type_name = strdup (temp_arg.type_name);
             p[i].arg_info[j].type_qualifier = temp_arg.type_qualifier;
-            /* TODO: there's no way to get this from OpenCL API currently. */
-            p[i].arg_info[j].type_size = 0;
+            /* OpenCL's API only has the name of the type, not its size. */
+            p[i].arg_info[j].type_size
+              = temp_arg.type == POD
+                  ? scalar_or_vector_size (temp_arg.type_name)
+                  : 0;
           }
         }
 
