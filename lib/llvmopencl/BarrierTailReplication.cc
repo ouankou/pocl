@@ -26,6 +26,7 @@ IGNORE_COMPILER_WARNING("-Wmaybe-uninitialized")
 #include <llvm/ADT/Twine.h>
 POP_COMPILER_DIAGS
 IGNORE_COMPILER_WARNING("-Wunused-parameter")
+#include <llvm/ADT/SetVector.h>
 #include <llvm/Analysis/LoopInfo.h>
 #include <llvm/IR/InstrTypes.h>
 #include <llvm/IR/Instructions.h>
@@ -39,6 +40,7 @@ IGNORE_COMPILER_WARNING("-Wunused-parameter")
 #include "DebugHelpers.h"
 #include "LLVMUtils.h"
 #include "VariableUniformityAnalysis.h"
+#include "VariableUniformityAnalysisResult.hh"
 #include "Workgroup.h"
 #include "WorkitemHandlerChooser.h"
 
@@ -62,8 +64,9 @@ class BarrierTailReplicationImpl {
 
 public:
   bool runOnFunction(llvm::Function &F);
-  BarrierTailReplicationImpl(llvm::DominatorTree &DT, llvm::LoopInfo &LI)
-      : DT(DT), LI(LI){};
+  BarrierTailReplicationImpl(llvm::DominatorTree &DT, llvm::LoopInfo &LI,
+                             VariableUniformityAnalysisResult &VUA)
+      : DT(DT), LI(LI), VUA(VUA){};
 
 private:
   typedef std::set<llvm::BasicBlock *> BasicBlockSet;
@@ -76,8 +79,11 @@ private:
 
   llvm::DominatorTree &DT;
   llvm::LoopInfo &LI;
+  VariableUniformityAnalysisResult &VUA;
 
   bool ProcessFunction(llvm::Function &F);
+  bool NeedsReplicas(llvm::BasicBlock *Join);
+  bool ShareJoins(llvm::Function &F);
   bool FindBarriersDFS(llvm::BasicBlock *BB, BasicBlockSet &ProcessedBBs);
   bool ReplicateJoinedSubgraphs(llvm::BasicBlock *Dominator,
                                 llvm::BasicBlock *SubgraphEntry,
@@ -134,7 +140,8 @@ bool BarrierTailReplicationImpl::runOnFunction(Function &F) {
 bool BarrierTailReplicationImpl::ProcessFunction(Function &F) {
   BasicBlockSet processed_bbs;
 
-  return FindBarriersDFS(&F.getEntryBlock(), processed_bbs);
+  bool Changed = ShareJoins(F);
+  return FindBarriersDFS(&F.getEntryBlock(), processed_bbs) || Changed;
 }
 
 static bool blockHasBarrier(const BasicBlock *BB) {
@@ -144,6 +151,81 @@ static bool blockHasBarrier(const BasicBlock *BB) {
   }
 
   return false;
+}
+
+// Returns true if all ways to BB end with a barrier, and BB starts with one.
+// Then no parallel region contains BB together with blocks before it.
+static bool startsNewRegion(const BasicBlock *BB) {
+  if (!isa<Barrier>(BB->getFirstNonPHIOrDbg()))
+    return false;
+  for (const BasicBlock *Pred : predecessors(BB))
+    if (!Barrier::endsWithBarrier(Pred))
+      return false;
+  return true;
+}
+
+// Returns true if some of the ways that meet in Join cross a barrier before.
+bool BarrierTailReplicationImpl::NeedsReplicas(BasicBlock *Join) {
+  if (pred_size(Join) < 2 || !DT.isReachableFromEntry(Join) ||
+      startsNewRegion(Join))
+    return false;
+  const BasicBlock *Dominator = DT.getNode(Join)->getIDom()->getBlock();
+  SmallPtrSet<BasicBlock *, 16> Seen;
+  SmallVector<BasicBlock *, 16> Pending;
+  for (BasicBlock *Pred : predecessors(Join)) {
+    // Loops are not replicated because of their backedges.
+    if (DT.dominates(Join, Pred))
+      return false;
+    Pending.push_back(Pred);
+  }
+  while (!Pending.empty()) {
+    BasicBlock *BB = Pending.pop_back_val();
+    if (BB == Dominator || !Seen.insert(BB).second)
+      continue;
+    if (blockHasBarrier(BB))
+      return true;
+    append_range(Pending, predecessors(BB));
+  }
+  return false;
+}
+
+// Each join that needs replicas multiplies the size of the code behind it. If
+// there are many, end the regions there instead. This is possible if all
+// work-items come the same way.
+bool BarrierTailReplicationImpl::ShareJoins(Function &F) {
+  const unsigned MaxExtraReplicas = 3;
+  SmallVector<BasicBlock *, 8> Joins;
+  unsigned ExtraReplicas = 0;
+  for (BasicBlock &BB : F)
+    if (NeedsReplicas(&BB)) {
+      Joins.push_back(&BB);
+      ExtraReplicas += pred_size(&BB) - 1;
+    }
+  if (ExtraReplicas <= MaxExtraReplicas)
+    return false;
+
+  bool Changed = false;
+  for (BasicBlock *Join : Joins) {
+    const SmallSetVector<BasicBlock *, 4> Preds(pred_begin(Join),
+                                                pred_end(Join));
+    if (!all_of(Preds, [&](BasicBlock *Pred) {
+          return VUA.continueTogether(Pred);
+        }))
+      continue;
+    for (BasicBlock *Pred : Preds) {
+      Barrier::createAtEnd(Pred);
+      if (Pred->getSingleSuccessor() != nullptr)
+        continue;
+      // The branch becomes a region of its own, which must not include Join.
+      BasicBlock *Edge =
+          SplitBlockPredecessors(Join, {Pred}, ".edge", &DT, &LI);
+      Barrier::createAtStart(Edge);
+      VUA.setUniform(&F, Edge);
+    }
+    Barrier::createAtStart(Join);
+    Changed = true;
+  }
+  return Changed;
 }
 
 // Recursively (depht-first) look for barriers in all possible
@@ -233,6 +315,9 @@ bool BarrierTailReplicationImpl::ReplicateJoinedSubgraphs(
             blockHasBarrier(b) ? b : RegionEntryBarrier;
         changed |= ReplicateJoinedSubgraphs(Dominator, b, SuccRegion,
                                             ProcessedBBs, Replicas);
+    } else if (startsNewRegion(b)) {
+      // All regions before it have their own exit barriers already.
+      continue;
     } else {
 #ifdef DEBUG_BARRIER_REPL
         std::cerr << "### " << Dominator->getName().str() << " does not dominate "
@@ -450,7 +535,10 @@ BarrierTailReplication::run(llvm::Function &F,
   llvm::DominatorTree &DT = FAM.getResult<DominatorTreeAnalysis>(F);
   llvm::LoopInfo &LI = FAM.getResult<LoopAnalysis>(F);
 
-  BarrierTailReplicationImpl BTRI(DT, LI);
+  VariableUniformityAnalysisResult &VUA =
+      FAM.getResult<VariableUniformityAnalysis>(F);
+
+  BarrierTailReplicationImpl BTRI(DT, LI, VUA);
 
   PreservedAnalyses PAChanged = PreservedAnalyses::none();
   PAChanged.preserve<VariableUniformityAnalysis>();

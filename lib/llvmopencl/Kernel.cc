@@ -222,6 +222,9 @@ void Kernel::getParallelRegions(
               std::cout << "### found a barrier:" << std::endl;
               std::cout << Barrier->getName().str() << std::endl;
 #endif
+              // Several exits of a loop can meet in one region.
+              if (exit != NULL)
+                exit_blocks.push_back(exit);
               exit = Barrier;
             }
           ++found_predecessors;

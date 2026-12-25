@@ -44,6 +44,9 @@ public:
   bool runOnFunction(llvm::Function &F, llvm::LoopInfo &LI,
                      llvm::PostDominatorTree &PDT);
   bool isUniform(llvm::Function *F, llvm::Value *V);
+  // Returns true if all or none of the work-items reach the end of BB, and all
+  // of them continue with the same block.
+  bool continueTogether(llvm::BasicBlock *BB);
   void setUniform(llvm::Function *F, llvm::Value *V, bool isUniform = true);
   void analyzeDivergence(llvm::Function &F, llvm::PostDominatorTree &PDT);
 

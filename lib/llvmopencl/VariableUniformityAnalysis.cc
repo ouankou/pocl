@@ -283,6 +283,22 @@ bool VariableUniformityAnalysisResult::isUniformityAnalyzed(
   return lookupUniformity(F, V) != nullptr;
 }
 
+bool VariableUniformityAnalysisResult::continueTogether(llvm::BasicBlock *BB) {
+  llvm::Function *F = BB->getParent();
+  if (!isUniform(F, BB))
+    return false;
+#if LLVM_MAJOR >= 23
+  if (isa<llvm::UncondBrInst>(BB->getTerminator()))
+    return true;
+  auto *Br = dyn_cast<llvm::CondBrInst>(BB->getTerminator());
+#else
+  auto *Br = dyn_cast<llvm::BranchInst>(BB->getTerminator());
+  if (Br != nullptr && Br->isUnconditional())
+    return true;
+#endif
+  return Br != nullptr && isUniform(F, Br->getCondition());
+}
+
 /**
  * Simple uniformity analysis that recursively analyses all the
  * operands affecting the value.
