@@ -1304,6 +1304,26 @@ pocl_check_kernel_disk_cache (char *module_fn,
 }
 
 
+/* A kernel gets specialized work-group functions for this many local sizes at
+   most. Kernels that are launched with ever new ones, e.g. the length of a
+   list, would spend more time in the compiler than they can save. */
+#define MAX_SPECIALIZATIONS 16
+
+/* Must be called with pocl_module_cache_lock locked. */
+static int
+has_max_specializations (_cl_command_run *run_cmd)
+{
+  pocl_module_cache_item *ci = NULL;
+  unsigned count = 0;
+  DL_FOREACH (pocl_module_cache, ci)
+  {
+    if (ci->specialize
+        && memcmp (ci->hash, run_cmd->hash, sizeof (pocl_kernel_hash_t)) == 0)
+      ++count;
+  }
+  return count >= MAX_SPECIALIZATIONS;
+}
+
 /* Look for a loaded kernel module for the given kernel command. */
 static pocl_module_cache_item *
 fetch_module_cache_item (_cl_command_run *run_cmd, int specialize)
@@ -1313,14 +1333,17 @@ fetch_module_cache_item (_cl_command_run *run_cmd, int specialize)
   DL_FOREACH_SAFE (pocl_module_cache, ci, tmp)
   {
     if ((memcmp (ci->hash, run_cmd->hash, sizeof (pocl_kernel_hash_t)) == 0)
-        && (ci->local_wgs[0] == run_cmd->pc.local_size[0])
-        && (ci->local_wgs[1] == run_cmd->pc.local_size[1])
-        && (ci->local_wgs[2] == run_cmd->pc.local_size[2])
-        && (max_grid_width <= ci->max_grid_dim_width)
         && (ci->specialize == specialize)
-        && (ci->goffs_zero == (run_cmd->pc.global_offset[0] == 0
-                && run_cmd->pc.global_offset[1] == 0
-                && run_cmd->pc.global_offset[2] == 0)))
+        /* The generic one works for all commands. */
+        && (!specialize
+            || ((ci->local_wgs[0] == run_cmd->pc.local_size[0])
+                && (ci->local_wgs[1] == run_cmd->pc.local_size[1])
+                && (ci->local_wgs[2] == run_cmd->pc.local_size[2])
+                && (max_grid_width <= ci->max_grid_dim_width)
+                && (ci->goffs_zero
+                    == (run_cmd->pc.global_offset[0] == 0
+                        && run_cmd->pc.global_offset[1] == 0
+                        && run_cmd->pc.global_offset[2] == 0)))))
       {
         /* move to the front of the line */
         DL_DELETE (pocl_module_cache, ci);
@@ -1362,6 +1385,9 @@ pocl_check_kernel_dlhandle_cache (_cl_command_node *command,
     specialize = 0;
 
   POCL_LOCK (pocl_module_cache_lock);
+  if (specialize && fetch_module_cache_item (run_cmd, specialize) == NULL
+      && has_max_specializations (run_cmd))
+    specialize = 0;
   ci = fetch_module_cache_item (run_cmd, specialize);
   if (ci != NULL)
     {

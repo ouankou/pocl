@@ -515,6 +515,8 @@ pocl.
 
   The kernel command parameters PoCL currently specializes with include
   the local size, global offset zero or non-zero and maximum grid size.
+  A kernel gets at most 16 specialized versions, further launches with
+  other values use a generic one.
   The specialization can be disabled by setting this environment variable to 0.
 
 .. include:: macos.rst
