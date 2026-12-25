@@ -86,8 +86,13 @@ private:
                                 ReplicaMap &Replicas);
 
   llvm::BasicBlock *ReplicateSubgraph(llvm::BasicBlock *Entry,
-                                      llvm::Function *F);
-  void FindSubgraph(BasicBlockVector &Subgraph, llvm::BasicBlock *Entry);
+                                      llvm::BasicBlock *RegionEntryBarrier,
+                                      ReplicaMap &Replicas, llvm::Function *F);
+  void FindSubgraph(BasicBlockVector &Subgraph, llvm::BasicBlock *Entry,
+                    const llvm::ValueToValueMapTy &SharedReplicas);
+  void FindRegionBlocks(BasicBlockVector &Blocks, llvm::BasicBlock *Entry,
+                        llvm::BasicBlock *RegionEntryBarrier,
+                        const ReplicaMap &Replicas);
   void ReplicateBasicBlocks(BasicBlockVector &NewGraph,
                             llvm::ValueToValueMapTy &ReferenceMap,
                             BasicBlockVector &Graph, llvm::Function *F);
@@ -241,7 +246,8 @@ bool BarrierTailReplicationImpl::ReplicateJoinedSubgraphs(
         BasicBlock *&replicated_subgraph_entry =
             Replicas[std::make_pair(RegionEntryBarrier, b)];
         if (replicated_subgraph_entry == nullptr)
-          replicated_subgraph_entry = ReplicateSubgraph(b, f);
+          replicated_subgraph_entry =
+              ReplicateSubgraph(b, RegionEntryBarrier, Replicas, f);
         t->setSuccessor(i, replicated_subgraph_entry);
         changed = true;
     }
@@ -317,29 +323,87 @@ bool BarrierTailReplicationImpl::CleanupPHIs(llvm::BasicBlock *BB) {
   return changed;
 }
 
-BasicBlock *BarrierTailReplicationImpl::ReplicateSubgraph(BasicBlock *Entry,
-                                                          Function *F) {
+// A replicated subgraph can contain join points that are also reached by other
+// edges of the same parallel region. Those must share the replica as well, no
+// matter if it was created for the join point itself or as a part of a bigger
+// subgraph.
+BasicBlock *BarrierTailReplicationImpl::ReplicateSubgraph(
+    BasicBlock *Entry, BasicBlock *RegionEntryBarrier, ReplicaMap &Replicas,
+    Function *F) {
+  BasicBlockVector RegionBlocks;
+  FindRegionBlocks(RegionBlocks, Entry, RegionEntryBarrier, Replicas);
+
+  ValueToValueMapTy VVM;
+  BasicBlockVector Shared;
+  for (BasicBlock *BB : RegionBlocks) {
+    auto Replica = Replicas.find(std::make_pair(RegionEntryBarrier, BB));
+    if (Replica != Replicas.end() && Replica->second != nullptr) {
+      VVM[BB] = Replica->second;
+      Shared.push_back(BB);
+    }
+  }
+
   // Find all basic blocks to replicate.
   BasicBlockVector Subgraph;
-  FindSubgraph(Subgraph, Entry);
+  FindSubgraph(Subgraph, Entry, VVM);
 
   // Replicate subgraph maintaining control flow.
   BasicBlockVector V;
-
-  ValueToValueMapTy VVM;
   ReplicateBasicBlocks(V, VVM, Subgraph, F);
   UpdateReferences(V, VVM);
+
+  // The shared replicas got new predecessors.
+  for (BasicBlock *BB : Shared) {
+    BasicBlock *Replica = cast<BasicBlock>(VVM[BB]);
+    for (BasicBlock *Pred : Subgraph) {
+      if (!is_contained(successors(Pred), BB))
+        continue;
+      for (auto Phis : zip(BB->phis(), Replica->phis())) {
+        Value *V = std::get<0>(Phis).getIncomingValueForBlock(Pred);
+        auto Mapped = VVM.find(V);
+        std::get<1>(Phis).addIncoming(Mapped == VVM.end() ? V
+                                                          : &*Mapped->second,
+                                      cast<BasicBlock>(VVM[Pred]));
+      }
+    }
+  }
+
+  for (BasicBlock *BB : RegionBlocks)
+    Replicas[std::make_pair(RegionEntryBarrier, BB)] =
+        cast<BasicBlock>(VVM[BB]);
 
   // Return entry block of replicated subgraph.
   return cast<BasicBlock>(VVM[Entry]);
 }
 
-void BarrierTailReplicationImpl::FindSubgraph(BasicBlockVector &Subgraph,
-                                              BasicBlock *Entry) {
+// Finds the blocks that can be reached from Entry without crossing a barrier.
+// Does not continue behind blocks that have a replica already.
+void BarrierTailReplicationImpl::FindRegionBlocks(
+    BasicBlockVector &Blocks, BasicBlock *Entry, BasicBlock *RegionEntryBarrier,
+    const ReplicaMap &Replicas) {
+  if (is_contained(Blocks, Entry))
+    return;
+
+  Blocks.push_back(Entry);
+
+  auto Replica = Replicas.find(std::make_pair(RegionEntryBarrier, Entry));
+  if (blockHasBarrier(Entry) ||
+      (Replica != Replicas.end() && Replica->second != nullptr))
+    return;
+
+  for (BasicBlock *Successor : successors(Entry))
+    if (!DT.dominates(Successor, Entry))
+      FindRegionBlocks(Blocks, Successor, RegionEntryBarrier, Replicas);
+}
+
+void BarrierTailReplicationImpl::FindSubgraph(
+    BasicBlockVector &Subgraph, BasicBlock *Entry,
+    const ValueToValueMapTy &SharedReplicas) {
   // The subgraph can have internal branches (join points)
   // avoid replicating these parts multiple times within the
   // same tail.
-  if (std::count(Subgraph.begin(), Subgraph.end(), Entry) > 0)
+  if (std::count(Subgraph.begin(), Subgraph.end(), Entry) > 0 ||
+      SharedReplicas.count(Entry) > 0)
     return;
 
   Subgraph.push_back(Entry);
@@ -349,7 +413,7 @@ void BarrierTailReplicationImpl::FindSubgraph(BasicBlockVector &Subgraph,
     BasicBlock *successor = Tntor->getSuccessor(I);
     const bool isBackedge = DT.dominates(successor, Entry);
     if (isBackedge) continue;
-    FindSubgraph(Subgraph, successor);
+    FindSubgraph(Subgraph, successor, SharedReplicas);
   }
 }
 
@@ -384,7 +448,8 @@ void BarrierTailReplicationImpl::ReplicateBasicBlocks(BasicBlockVector &NewGraph
     auto Tntor = NewBB->getTerminator();
     for (unsigned I = 0, E = Tntor->getNumSuccessors(); I != E; ++I) {
       BasicBlock *successor = Tntor->getSuccessor(I);
-      if (std::count(Graph.begin(), Graph.end(), successor) == 0) {
+      if (std::count(Graph.begin(), Graph.end(), successor) == 0 &&
+          ReferenceMap.count(successor) == 0) {
         // Successor is not in the graph, possible backedge.
         for (BasicBlock::iterator BBI  = successor->begin(), BBE = successor->end();
              BBI != BBE; ++BBI) {
