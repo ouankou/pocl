@@ -2085,7 +2085,8 @@ pocl_setup_opencl_c_with_version (cl_device_id dev)
 /* this is a list of recognized extensions, not a list of reported extensions;
    the reported are stored in dev->extensions; this only for versioning */
 static const cl_name_version OPENCL_EXTENSIONS[]
-  = { { CL_MAKE_VERSION (1, 0, 0), "cl_intel_required_subgroup_size" },
+  = { { CL_ARM_PRINTF_EXTENSION_VERSION, "cl_arm_printf" },
+      { CL_MAKE_VERSION (1, 0, 0), "cl_intel_required_subgroup_size" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_intel_subgroups" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_intel_subgroups_char" },
       { CL_MAKE_VERSION (1, 0, 0), "cl_intel_subgroups_short" },

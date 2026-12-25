@@ -125,6 +125,7 @@ public:
     assert(PC.printf_buffer_position != NULL);
 
     pocl_cpu_setup_rm_and_ftz(RunCmd->device, K->kernel->program);
+    pocl_set_printf_context(K->kernel->context);
 
     for (size_t X = r.pages().begin(); X != r.pages().end(); X++) {
       for (size_t Y = r.rows().begin(); Y != r.rows().end(); Y++) {
@@ -139,6 +140,7 @@ public:
 #ifndef ENABLE_PRINTF_IMMEDIATE_FLUSH
     pocl_write_printf_buffer((char *)PC.printf_buffer, Position);
 #endif
+    pocl_set_printf_context(nullptr);
 
     pocl_free_kernel_arg_array_with_locals(Arguments.data(), Arguments2.data(),
                                            K);

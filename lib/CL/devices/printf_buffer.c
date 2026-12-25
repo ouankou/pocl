@@ -26,6 +26,7 @@
 
 #include "printf_buffer.h"
 #include "common.h"
+#include "pocl_cl.h"
 #include "pocl_compiler_macros.h"
 #include "pocl_cl_half_util.h"
 #include "pocl_debug.h"
@@ -778,6 +779,36 @@ __pocl_printf_format_full (param_t *p, char *buffer, uint32_t buffer_size)
 
 /**************************************************************************/
 
+#ifdef _MSC_VER
+static __declspec (thread) cl_context printf_context;
+#else
+static __thread cl_context printf_context;
+#endif
+
+void
+pocl_set_printf_context (cl_context context)
+{
+  printf_context = context;
+}
+
+void
+pocl_write_printf_text (cl_context context, const char *text, size_t size)
+{
+  if (context && context->printf_callback)
+    {
+      context->printf_callback (text, size, 1, context->printf_user_data);
+      return;
+    }
+  /* Best-effort flush; ignore short writes / errors. */
+#ifdef _MSC_VER
+  if (write (_fileno (stdout), text, size) < 0)
+#else
+  if (write (STDOUT_FILENO, text, size) < 0)
+#endif
+    {
+    }
+}
+
 #define IMM_FLUSH_BUFFER_SIZE 65536
 
 void
@@ -796,18 +827,8 @@ pocl_flush_printf_buffer (char *buffer, uint32_t buffer_size)
   __pocl_printf_format_full (&p, buffer, buffer_size);
 
   if (p.printf_buffer_index > 0)
-    {
-      /* Best-effort flush; ignore short writes / errors. */
-#ifdef _MSC_VER
-      if (write (_fileno (stdout), p.printf_buffer, p.printf_buffer_index) < 0)
-        {
-        }
-#else
-      if (write (STDOUT_FILENO, p.printf_buffer, p.printf_buffer_index) < 0)
-        {
-        }
-#endif
-    }
+    pocl_write_printf_text (printf_context, p.printf_buffer,
+                            p.printf_buffer_index);
 }
 
 /**************************************************************************/

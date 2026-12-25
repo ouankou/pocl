@@ -144,6 +144,17 @@ void pocl_setup_builtin_kernels_with_version (cl_device_id dev);
 POCL_EXPORT
 void pocl_flush_printf_buffer (char *buffer, uint32_t buffer_size);
 
+/* The context whose kernels this thread runs now, or NULL. Their printf goes
+ * to the callback of that context, if it has one, instead of stdout. */
+POCL_EXPORT
+void pocl_set_printf_context (cl_context context);
+
+/* Writes the text to stdout or to the callback of the context. */
+POCL_EXPORT
+void pocl_write_printf_text (cl_context context,
+                             const char *text,
+                             size_t size);
+
 POCL_EXPORT
 void pocl_write_printf_buffer (char *printf_buffer, uint32_t bytes);
 

@@ -371,6 +371,7 @@ work_group_scheduler (kernel_run_command *k,
   unsigned slice_size = k->pc.num_groups[0] * k->pc.num_groups[1];
   unsigned row_size = k->pc.num_groups[0];
   unsigned execution_failed = 0;
+  pocl_set_printf_context (k->kernel->context);
   do
     {
       if (last_wgs)
@@ -401,6 +402,7 @@ work_group_scheduler (kernel_run_command *k,
 #ifndef ENABLE_PRINTF_IMMEDIATE_FLUSH
   pocl_write_printf_buffer ((char *)pc.printf_buffer, position);
 #endif
+  pocl_set_printf_context (NULL);
 
   pocl_free_kernel_arg_array_with_locals ((void **)arguments,
                                           (void **)arguments2, k);
@@ -443,6 +445,7 @@ work_group_scheduler (kernel_run_command *k,
 
     size_t x, y, z;
     unsigned execution_failed = 0;
+    pocl_set_printf_context (k->kernel->context);
     /* runtime = set scheduling according to environment variable OMP_SCHEDULE
      */
 #pragma omp for ordered collapse(3) schedule(runtime)
@@ -458,6 +461,7 @@ work_group_scheduler (kernel_run_command *k,
 #ifndef ENABLE_PRINTF_IMMEDIATE_FLUSH
     pocl_write_printf_buffer ((char *)pc.printf_buffer, position);
 #endif
+    pocl_set_printf_context (NULL);
 
     pocl_free_kernel_arg_array_with_locals ((void **)arguments,
                                             (void **)arguments2, k);

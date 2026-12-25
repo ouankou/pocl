@@ -99,6 +99,18 @@ context_set_properties (cl_context context,
               p += 2;
               break;
 
+            case CL_PRINTF_CALLBACK_ARM:
+              context->printf_callback
+                = (void (CL_CALLBACK *) (const char *, size_t, size_t,
+                                         void *))p[1];
+              p += 2;
+              break;
+
+            case CL_PRINTF_BUFFERSIZE_ARM:
+              /* The buffer never loses anything, whatever its size. */
+              p += 2;
+              break;
+
             default: 
               POCL_MSG_ERR("Unknown context property: %lu\n", (unsigned long)p[0]);
               return CL_INVALID_PROPERTY;
@@ -186,6 +198,7 @@ POname(clCreateContext)(const cl_context_properties * properties,
   if (!context->raw_ptrs)
     goto ERROR;
 
+  context->printf_user_data = user_data;
   errcode = context_set_properties (context, properties);
   if (errcode)
     goto ERROR;

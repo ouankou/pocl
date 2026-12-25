@@ -1529,6 +1529,10 @@ struct _cl_context {
   unsigned num_devices;
   unsigned num_properties;
 
+  /* cl_arm_printf: receives the output of printf in kernels */
+  void (CL_CALLBACK *printf_callback) (const char *, size_t, size_t, void *);
+  void *printf_user_data;
+
   /* the original device list given to clCreateContext,
    * required for */
   cl_device_id *create_devices;

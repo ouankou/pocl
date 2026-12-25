@@ -390,6 +390,7 @@ pocl_basic_run (void *data, _cl_command_node *cmd)
   unsigned rm, ftz;
   pocl_cpu_save_rm_and_ftz (&rm, &ftz);
   pocl_cpu_setup_rm_and_ftz (cmd->device, program);
+  pocl_set_printf_context (kernel->context);
 
   for (z = 0; z < pc->num_groups[2]; ++z)
     for (y = 0; y < pc->num_groups[1]; ++y)
@@ -405,6 +406,7 @@ pocl_basic_run (void *data, _cl_command_node *cmd)
 #ifndef ENABLE_PRINTF_IMMEDIATE_FLUSH
   pocl_write_printf_buffer ((char *)d->printf_buffer, position);
 #endif
+  pocl_set_printf_context (NULL);
 
   for (i = 0; i < meta->num_args; ++i)
     {
