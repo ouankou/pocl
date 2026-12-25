@@ -1,0 +1,10 @@
+same exit: iteration 0, LOCAL_ID=0
+same exit: iteration 0, LOCAL_ID=1
+same exit: iteration 1, LOCAL_ID=0
+same exit: iteration 1, LOCAL_ID=1
+own exit: iteration 0, LOCAL_ID=0
+own exit: iteration 1, LOCAL_ID=0
+own exit: iteration 0, LOCAL_ID=1
+own exit: iteration 1, LOCAL_ID=1
+own exit: iteration 2, LOCAL_ID=1
+OK

@@ -37,6 +37,11 @@ add_test_pocl(NAME "workgroup/different_implicit_barrier_injection_scenarios"
               COMMAND "run_kernel" "implicit_barriers.cl" 1 2 1 1
               WORKITEM_HANDLER "loopvec")
 
+add_test_pocl(NAME "workgroup/implicit_barriers_with_several_exits"
+              EXPECTED_OUTPUT "implicit_barriers_exits_1_2_1_1.stdout"
+              COMMAND "run_kernel" "implicit_barriers_exits.cl" 1 2 1 1
+              WORKITEM_HANDLER "loopvec")
+
 add_test_pocl(NAME "workgroup/unbarriered_for_loops"
               EXPECTED_OUTPUT "forloops_2_2_1_1.stdout"
               COMMAND "run_kernel" "forloops.cl" 2 2 1 1)
@@ -86,6 +91,7 @@ endforeach()
 
 set_tests_properties(
   "workgroup/different_implicit_barrier_injection_scenarios"
+  "workgroup/implicit_barriers_with_several_exits"
   "workgroup/cond_barrier_in_var_for"
   PROPERTIES
     COST 2.0
@@ -200,6 +206,7 @@ set_property(TEST
   "workgroup/workgroup_sizes_work_items_get_wrong_ids_loopvec"
   "workgroup/issue_548_convergent_propagation_loopvec"
   "workgroup/different_implicit_barrier_injection_scenarios"
+  "workgroup/implicit_barriers_with_several_exits"
   "workgroup/cond_barrier_in_var_for"
   APPEND PROPERTY LABELS "hsa-native")
 

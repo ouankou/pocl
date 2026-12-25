@@ -88,13 +88,10 @@ static bool addInnerLoopBarrier(llvm::Loop &L,
             << std::endl;
 #endif
 
-  BasicBlock *brexit = L.getExitingBlock();
-  if (brexit == NULL) return false; /* Multiple exit points */
-
   llvm::BasicBlock *loopEntry = L.getHeader();
   if (loopEntry == NULL) return false; /* Multiple entries blocks? */
 
-  llvm::Function *f = brexit->getParent();
+  llvm::Function *f = loopEntry->getParent();
 
   /* Check if the whole loop construct is executed by all or none of the
      work-items. */
@@ -108,46 +105,44 @@ static bool addInnerLoopBarrier(llvm::Loop &L,
     return false;
   }
 
-  /* Check the branch condition predicate. If it is uniform, we know the loop 
-     is  executed the same number of times for all WIs. */
+  /* Loops can have multiple exits, e.g. for (; a && b;) or with a break. Check
+     that all or none of the work-items reach each of them, and that its branch
+     condition is uniform. Then we know the loop is executed the same number of
+     times for all WIs, and that all of them leave it by the same exit. */
+  llvm::SmallVector<llvm::BasicBlock *, 4> exits;
+  L.getExitingBlocks(exits);
+  if (exits.empty())
+    return false;
+  for (llvm::BasicBlock *brexit : exits) {
 #if LLVM_MAJOR >= 23
-  llvm::CondBrInst *br = dyn_cast<llvm::CondBrInst>(brexit->getTerminator());  
-  if (br &&
-      VUA.isUniform(f, br->getCondition())) {
+    llvm::CondBrInst *br = dyn_cast<llvm::CondBrInst>(brexit->getTerminator());
+    if (br == nullptr || !VUA.isUniform(f, brexit) ||
+        !VUA.isUniform(f, br->getCondition())) {
 #else
-  llvm::BranchInst *br = dyn_cast<llvm::BranchInst>(brexit->getTerminator());  
-  if (br && br->isConditional() &&
-      VUA.isUniform(f, br->getCondition())) {
+    llvm::BranchInst *br = dyn_cast<llvm::BranchInst>(brexit->getTerminator());
+    if (br == nullptr || !br->isConditional() || !VUA.isUniform(f, brexit) ||
+        !VUA.isUniform(f, br->getCondition())) {
 #endif
-
-    /* Add a barrier both to the beginning of the entry and to the very end
-       to nicely isolate the parallel region. */
-    Barrier::createAtEnd(brexit);
-    Barrier::createAtStart(loopEntry);
-
 #ifdef DEBUG_ILOOP_BARRIERS
-    std::cerr << "### added an inner-loop barrier to the loop" << std::endl << std::endl;
+      std::cerr << "### loop exit not uniform, cannot add an inner-loop barrier"
+                << std::endl;
+      brexit->getTerminator()->dump();
 #endif
-    return true;
-  } else {
-#ifdef DEBUG_ILOOP_BARRIERS
-#if LLVM_MAJOR >= 23
-    if (br && !VUA.isUniform(f, br->getCondition())) {
-#else
-    if (br && br->isConditional() && !VUA.isUniform(f, br->getCondition())) {
-#endif
-      std::cerr << "### loop condition not uniform" << std::endl;
-      br->getCondition()->dump();
+      return false;
     }
-#endif
-
   }
 
+  /* Add a barrier both to the beginning of the entry and to the very end
+     to nicely isolate the parallel region. */
+  for (llvm::BasicBlock *brexit : exits)
+    Barrier::createAtEnd(brexit);
+  Barrier::createAtStart(loopEntry);
+
 #ifdef DEBUG_ILOOP_BARRIERS
-  std::cerr << "### cannot add an inner-loop barrier to the loop" << std::endl << std::endl;
+  std::cerr << "### added an inner-loop barrier to the loop" << std::endl
+            << std::endl;
 #endif
-  
-  return false;
+  return true;
 }
 
 /**
