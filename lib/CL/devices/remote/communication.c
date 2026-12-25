@@ -833,6 +833,15 @@ finish_running_cmd (remote_server_data_t *server,
           rdma_unregister_mem_region (running_cmd->rdma_region);
         }
 #endif
+      if ((type == CL_COMMAND_NDRANGE_KERNEL || type == CL_COMMAND_TASK
+           || type == CL_COMMAND_COMMAND_BUFFER_KHR)
+          && running_cmd->reply.data_size > 0)
+        {
+          /* What the kernels printed */
+          pocl_write_printf_text (e->context, running_cmd->rep_extra_data,
+                                  running_cmd->reply.data_size);
+          POCL_MEM_FREE (running_cmd->rep_extra_data);
+        }
       running_cmd->data.async.cb (running_cmd->data.async.arg,
                                   running_cmd->data.async.node,
                                   running_cmd->reply.data_size);

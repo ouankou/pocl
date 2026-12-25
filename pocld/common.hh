@@ -316,6 +316,8 @@ struct peer_listener_data_t {
 #endif
 };
 
+class SharedContextBase;
+
 class Reply {
 
 public:
@@ -324,6 +326,8 @@ public:
   std::vector<uint8_t> extra_data;
   size_t extra_size;
   cl::Event event;
+  // Set if kernels of this context may have printed something for this reply
+  SharedContextBase *Printer = nullptr;
   // server host timestamps for network comm
   uint64_t write_start_timestamp_ns;
 

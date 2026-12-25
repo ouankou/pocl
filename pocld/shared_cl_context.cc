@@ -112,6 +112,8 @@ const static sizet_vec3 zero_origin = {0, 0, 0};
   }
 
 class SharedCLContext final : public SharedContextBase {
+  std::mutex PrintedTextMutex;
+  std::string PrintedText;
   cl::Context ContextWithAllDevices;
   cl::Context ContextWithSVMDevices;
 
@@ -347,6 +349,11 @@ public:
                          size_t pattern_size, EventTiming_t &evt,
                          std::vector<cl::Event> &Dependencies,
                          cl::Event &event) override;
+
+  virtual std::string takePrintedText() override;
+
+  static void CL_CALLBACK collectPrintedText(const char *Text, size_t Size,
+                                             size_t, void *Data);
 
   virtual int runKernel(uint64_t ev_id, uint32_t cq_id, uint32_t device_id,
                         uint16_t has_new_args, size_t arg_count, uint64_t *args,
@@ -632,10 +639,22 @@ SharedCLContext::SharedCLContext(cl::Platform *p, unsigned pid,
       clGetExtensionFunctionAddressForPlatform(
           (*p)(), "clCreateProgramWithDefinedBuiltInKernelsEXP");
 
-  cl_context_properties Properties[] = {
-      CL_CONTEXT_PLATFORM, reinterpret_cast<intptr_t>(p->operator()()),
-      0}; // TODO properties
-  ContextWithAllDevices = cl::Context(CLDevices, Properties);
+  // TODO properties
+  std::vector<cl_context_properties> Properties{
+      CL_CONTEXT_PLATFORM, reinterpret_cast<intptr_t>(p->operator()())};
+  // Otherwise kernels print to the output of the server.
+  if (std::all_of(CLDevices.begin(), CLDevices.end(), [](cl::Device &D) {
+        return D.getInfo<CL_DEVICE_EXTENSIONS>().find("cl_arm_printf") !=
+               std::string::npos;
+      })) {
+    Properties.push_back(CL_PRINTF_CALLBACK_ARM);
+    Properties.push_back(reinterpret_cast<intptr_t>(collectPrintedText));
+  }
+  Properties.push_back(0);
+  // OpenCL only allows user data together with a callback for errors.
+  ContextWithAllDevices = cl::Context(
+      CLDevices, Properties.data(),
+      [](const char *, const void *, size_t, void *) {}, this);
 
   hasImageSupport = false;
   slow = s;
@@ -1016,6 +1035,8 @@ int SharedCLContext::getDeviceInfo(uint32_t device_id, DeviceInfo_t &i,
       // command buffers are built here when finalized, so mutable command
       // updates made on the client would not reach them
       "cl_khr_command_buffer_mutable_dispatch",
+      // all contexts of a client share one here, so their texts are mixed
+      "cl_arm_printf",
   };
 
   // Device query extensions which are supported if the target supports them and
@@ -3313,6 +3334,21 @@ int SharedCLContext::setKernelArgs(cl::Kernel *k, clKernelStruct *kernel,
   POCL_MSG_PRINT_GENERAL("DONE SETTING ARGS\n");
 
   return CL_SUCCESS;
+}
+
+void CL_CALLBACK SharedCLContext::collectPrintedText(const char *Text,
+                                                     size_t Size, size_t,
+                                                     void *Data) {
+  auto *Context = static_cast<SharedCLContext *>(Data);
+  std::unique_lock<std::mutex> Lock(Context->PrintedTextMutex);
+  Context->PrintedText.append(Text, Size);
+}
+
+std::string SharedCLContext::takePrintedText() {
+  std::unique_lock<std::mutex> Lock(PrintedTextMutex);
+  std::string Text;
+  Text.swap(PrintedText);
+  return Text;
 }
 
 int SharedCLContext::runKernel(

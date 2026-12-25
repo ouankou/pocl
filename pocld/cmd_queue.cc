@@ -614,6 +614,7 @@ void CommandQueue::RunKernel(uint32_t queue_id, Request *req, Reply *rep) {
   TP_NDRANGE_KERNEL(req->Body.msg_id, req->Body.client_did, queue_id, ker_id,
                     CL_FINISHED);
 
+  rep->Printer = backend;
   replyOK(rep, evt_timing, MessageType_RunKernelReply);
 }
 
@@ -654,6 +655,7 @@ void CommandQueue::RunCommandBuffer(uint32_t queue_id, Request *req,
   TP_NDRANGE_KERNEL(req->Body.msg_id, req->Body.client_did, queue_id, cmdbuf_id,
                     CL_FINISHED);
 
+  rep->Printer = backend;
   replyOK(rep, evt_timing, MessageType_RunCommandBufferReply);
 }
 

@@ -89,6 +89,7 @@ with a few exceptions; these are marked Unsupported in the table.
 
 | Extension | CPU device | Level Zero | CUDA | OpenASIP | Remote |
 |:----------|:----------:|:----------:|:----:|:--------:|:------:|
+| cl_arm_printf | :green_circle: | | | | :red_circle: |
 | cl_exp_tensor | :yellow_circle: :two: | :yellow_circle: :one: | | | |
 | cl_exp_defined_builtin_kernels | :yellow_circle: :two: | :yellow_circle: :one: | | | |
 | cl_ext_buffer_device_address | :green_circle: | :yellow_circle: :one: | | | :red_circle: |

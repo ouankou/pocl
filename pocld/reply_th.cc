@@ -31,6 +31,7 @@
 #include "messages.h"
 #include "pocl_debug.h"
 #include "reply_th.hh"
+#include "shared_cl_context.hh"
 #include "tracing.h"
 
 const char *pocld_reply_type_to_str(ReplyMessageType type) {
@@ -216,6 +217,14 @@ void ReplyQueueThread::writeThread() {
         if (err == CL_SUCCESS)
           Timing.completed = tmp;
 #endif
+      }
+
+      if (Completed->Printer) {
+        std::string Text = Completed->Printer->takePrintedText();
+        Completed->extra_data.assign(Text.begin(), Text.end());
+        Completed->extra_size = Completed->rep.data_size = Text.size();
+        // Keep the text if the reply must be sent again.
+        Completed->Printer = nullptr;
       }
 
       // Change reply to FAILURE if the command has failed after submitting

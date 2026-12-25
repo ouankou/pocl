@@ -184,6 +184,9 @@ public:
                          std::vector<cl::Event> &Dependencies,
                          cl::Event &event) = 0;
 
+  /// Returns what kernels have printed since the last call.
+  virtual std::string takePrintedText() = 0;
+
   virtual int runKernel(uint64_t ev_id, uint32_t cq_id, uint32_t device_id,
                         uint16_t has_new_args, size_t arg_count, uint64_t *args,
                         unsigned char *is_svm_ptr, size_t pod_size,
