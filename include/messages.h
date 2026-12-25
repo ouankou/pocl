@@ -45,6 +45,7 @@ extern "C"
 #define ENUM_TYPE uint8_t
 
 #define MAX_PACKED_STRING_LEN 1024
+#define MAX_KERNEL_NAME_LEN 4096
 
 #define AUTHKEY_LENGTH 16
 
@@ -816,7 +817,7 @@ extern "C"
   typedef struct __attribute__ ((packed)) KernelMetaInfo_s
   {
     POCL_ALIGNAS(8) // Meant for aligning the structure, not the members.
-    STRING_TYPE (name);
+    char name[MAX_KERNEL_NAME_LEN];
     STRING_TYPE (attributes);
     vec3_t reqd_wg_size;
     uint64_t total_local_size;
