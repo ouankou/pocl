@@ -358,11 +358,13 @@ WorkitemLoopsImpl::createLoopAround(ParallelRegion &Region,
     // from the X dimension for the next Y and Z iterations.
     builder.CreateStore(ConstantInt::get(ST, 0), LocalIdXFirstVar);
 
-    if (WGDynamicLocalSize) {
-      llvm::Value *cmpResult;
-      cmpResult =
-          builder.CreateICmpULT(builder.CreateLoad(ST, LocalIdVar),
-                                builder.CreateLoad(ST, DynamicLocalSize));
+    // The first iteration can be the only one.
+    if (WGDynamicLocalSize || LocalSizeForDim == 1) {
+      llvm::Value *Limit = ConstantInt::get(ST, LocalSizeForDim);
+      if (WGDynamicLocalSize)
+        Limit = builder.CreateLoad(ST, DynamicLocalSize);
+      llvm::Value *cmpResult =
+          builder.CreateICmpULT(builder.CreateLoad(ST, LocalIdVar), Limit);
 
       builder.CreateCondBr(cmpResult, LoopBodyEntryBB, loopEndBB);
     } else {
@@ -539,6 +541,10 @@ bool WorkitemLoopsImpl::processFunction(Function &F) {
   std::cerr << "### After context code addition:" << std::endl;
   F.viewCFG();
 #endif
+  // The loop of the X dimension skips the peeled work-items, and resets the ids
+  // for the regions after them. It is needed even if there is one work-item.
+  const bool AnyPeeled = any_of(
+      RegionEntryCounts, [](const auto &Entry) { return Entry.second > 1; });
   std::map<ParallelRegion*, bool> PeeledRegion;
   for (ParallelRegion::ParallelRegionVector::iterator
            PRI = OriginalParallelRegions.begin(),
@@ -662,7 +668,7 @@ bool WorkitemLoopsImpl::processFunction(Function &F) {
                            gv);
 
     } else {
-      if (WGLocalSizeX > 1) {
+      if (WGLocalSizeX > 1 || AnyPeeled) {
         l = createLoopAround(*PRegion, l.first, l.second, PeelFirst, 0,
                              !Unrolled);
       } else {
