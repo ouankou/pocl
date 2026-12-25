@@ -2993,7 +2993,9 @@ int SharedCLContext::writeBuffer(uint64_t ev_id, uint32_t cq_id,
 
 #if 1
     EVENT_TIMING("writeBuffer",
-                 cq->enqueueWriteBuffer(*b, CL_TRUE, offset, size, host_ptr,
+                 // The data lives as long as the reply. Waiting here would stop
+                 // the commands of all queues.
+                 cq->enqueueWriteBuffer(*b, CL_FALSE, offset, size, host_ptr,
                                         &Dependencies, &event));
 #endif
 
