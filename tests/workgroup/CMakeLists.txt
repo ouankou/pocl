@@ -61,6 +61,10 @@ add_test_pocl(NAME "workgroup/cond_barriers_in_for"
               EXPECTED_OUTPUT "cond_barriers_in_for_2_4_1_1.stdout"
               COMMAND "run_kernel" "cond_barriers_in_for.cl" 2 4 1 1)
 
+add_test_pocl(NAME "workgroup/cond_barriers_with_one_work_item"
+              EXPECTED_OUTPUT "cond_barriers_one_work_item.stdout"
+              COMMAND "run_kernel" "cond_barriers_one_work_item.cl" 1 1 2 1)
+
 add_test_pocl(NAME "workgroup/cond_barrier_in_var_for"
               EXPECTED_OUTPUT "cond_barrier_in_var_for_2_4_1_1.stdout"
               COMMAND "run_kernel" "cond_barrier_in_var_for.cl" 2 4 1 1
@@ -78,6 +82,7 @@ foreach(VARIANT ${VARIANTS})
     "workgroup/b_loop_with_none_of_the_WIs_reaching_the_barrier_${VARIANT}"
     "workgroup/for_with_divergent_return_${VARIANT}"
     "workgroup/cond_barriers_in_for_${VARIANT}"
+    "workgroup/cond_barriers_with_one_work_item_${VARIANT}"
     PROPERTIES
       COST 2.0
       PROCESSORS 1
