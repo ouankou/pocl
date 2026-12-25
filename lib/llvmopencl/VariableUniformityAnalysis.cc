@@ -28,6 +28,7 @@ POP_COMPILER_DIAGS
 IGNORE_COMPILER_WARNING("-Wunused-parameter")
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/PostDominators.h"
+#include "llvm/Analysis/VectorUtils.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/IR/Function.h"
@@ -69,6 +70,11 @@ namespace pocl {
 
 using namespace llvm;
 
+// Returns true for calls that only calculate a value from their operands.
+static bool isUniformIfOperandsAre(const llvm::CallInst &Call) {
+  return isTriviallyVectorizable(Call.getIntrinsicID());
+}
+
 // Recursively mark the canonical induction variable PHI as uniform.
 // If there's a canonical induction variable in loops, the variable
 // update for each iteration should be uniform. Note: this does not yet
@@ -100,8 +106,8 @@ bool VariableUniformityAnalysisResult::runOnFunction(
   F.dump();
 #endif
 
-  /* Do the actual analysis on-demand except for the basic block
-     divergence analysis. */
+  /* Do the actual analysis on-demand except for the basic blocks and the
+     PHI nodes, which need the control flow. */
   uniformityCache_[&F].clear();
 
   for (llvm::LoopInfo::iterator i = LI.begin(), e = LI.end(); i != e; ++i) {
@@ -109,8 +115,7 @@ bool VariableUniformityAnalysisResult::runOnFunction(
     markInductionVariables(F, *L);
   }
 
-  setUniform(&F, &F.getEntryBlock());
-  analyzeBBDivergence(&F, &F.getEntryBlock(), &F.getEntryBlock(), PDT);
+  analyzeDivergence(F, PDT);
   return false;
 }
 
@@ -141,113 +146,120 @@ bool VariableUniformityAnalysisResult::shouldBePrivatized(llvm::Function *F,
   return false;
 }
 
-/**  
- * BB divergence analysis.
+// Returns true if the result can differ between the work-items even if all the
+// operands are the same.
+static bool isVaryingSource(VariableUniformityAnalysisResult &VUA,
+                            llvm::Instruction &I) {
+  if (I.isAtomic())
+    return true;
+  if (auto *Call = dyn_cast<CallInst>(&I))
+    return !isUniformIfOperandsAre(*Call) &&
+           !VUA.isUniform(I.getFunction(), &I);
+  if (isa<AllocaInst>(I)) {
+    // Follow only what is written by plain stores to the variable.
+    for (const User *U : I.users()) {
+      if (auto *Store = dyn_cast<StoreInst>(U)) {
+        if (Store->getValueOperand() == &I)
+          return true;
+      } else if (!isa<LoadInst>(U) &&
+                 !cast<Instruction>(U)->isLifetimeStartOrEnd())
+        return true;
+    }
+    return false;
+  }
+  // The local and global ids are variables.
+  for (llvm::Value *Operand : I.operands())
+    if (isa<GlobalVariable>(Operand) &&
+        !VUA.isUniform(I.getFunction(), Operand))
+      return true;
+  return false;
+}
+
+/**
+ * Divergence analysis of the basic blocks and the PHI nodes.
  *
  * Define:
  * Uniform BB. A basic block which is known to be executed by all or none
  * of the work-items, that is, a BB where it's known safe to add a barrier.
+ * If it is in a loop, this has to hold for each iteration.
  *
- * Divergent/varying BB. A basic block where work-items *might* diverge.
- * That is, it cannot be proven that all work-items execute the BB.
+ * Varying BB. A basic block where work-items *might* diverge.
  *
- * Propagate the information from the entry downwards (breadth first). 
- * This avoids infinite recursion with loop back edges and enables
- * to keep book of the "last seen" uniform BB.
+ * Uniform PHI. All work-items that execute it get the same value.
  *
- * The conditions to mark a BB 'uniform':
+ * Start with the values that can differ between the work-items, and propagate
+ * this to everything that depends on them:
  *
- * a) the function entry, or
- * b) BBs that post-dominate at least one uniform BB (try the previously 
- *    found one), or
- * c) BBs that are branched to directly from a uniform BB using a uniform branch.
- *    Note: This assumes the CFG is well-formed in a way that there cannot be a divergent
- *    branch to the same BB in that case.
+ * a) Instructions that use a varying value, and variables it is stored to.
+ * b) After a branch with a varying condition the work-items can take different
+ *    paths until they meet again in the immediate post-dominator. The blocks
+ *    in between are varying. If the branch can leave a loop, these include all
+ *    blocks of the loop, as some work-items can already be in the next
+ *    iteration, or done. PHIs in the blocks in between, and in the block where
+ *    the paths meet, are varying since their value depends on the path.
+ * c) Variables that are written in a varying BB.
  *
- * Otherwise, assume divergent (might not be *proven* to be one!).
- *
+ * All the blocks and PHIs that are not reached by this are uniform.
  */
-void VariableUniformityAnalysisResult::analyzeBBDivergence(
-    llvm::Function *F, llvm::BasicBlock *BB,
-    llvm::BasicBlock *PreviousUniformBB, llvm::PostDominatorTree &PDT) {
+void VariableUniformityAnalysisResult::analyzeDivergence(
+    llvm::Function &F, llvm::PostDominatorTree &PDT) {
 
-#ifdef DEBUG_UNIFORMITY_ANALYSIS
-  std::cerr << "### Analyzing BB divergence (bb=" << BB->getName().str()
-            << ", prevUniform=" << PreviousUniformBB->getName().str() << ")"
-            << std::endl;
-#endif
+  SmallPtrSet<const Value *, 32> Varying;
+  SmallVector<Value *, 32> Worklist;
+  auto MarkVarying = [&](Value *V) {
+    if (Varying.insert(V).second)
+      Worklist.push_back(V);
+  };
 
-  auto Term = PreviousUniformBB->getTerminator();
-  if (Term == NULL) {
-    // this is most likely a function with a single basic block, the entry
-    // node, which ends with a ret
-    return;
-  }
+  for (BasicBlock &BB : F)
+    for (Instruction &I : BB)
+      if (isVaryingSource(*this, I))
+        MarkVarying(&I);
 
-#if LLVM_MAJOR >= 23
-  UncondBrInst *UncondBr = dyn_cast<UncondBrInst>(Term);
-  CondBrInst *CondBr = dyn_cast<CondBrInst>(Term);
-#else
-  llvm::BranchInst *BrInst = dyn_cast<llvm::BranchInst>(Term);
-#endif
-  llvm::SwitchInst *SwInst = dyn_cast<llvm::SwitchInst>(Term);
+  while (!Worklist.empty()) {
+    Value *V = Worklist.pop_back_val();
 
-#if LLVM_MAJOR >= 23
-  if (UncondBr == nullptr && CondBr == nullptr && SwInst == nullptr) {
-#else
-  if (BrInst == nullptr && SwInst == nullptr) {
-#endif
-    // Can only handle branches and switches for now.
-    return;
-  }
+    if (auto *BB = dyn_cast<BasicBlock>(V)) {
+      for (Instruction &I : *BB)
+        if (auto *Store = dyn_cast<StoreInst>(&I))
+          if (isa<AllocaInst>(Store->getPointerOperand()))
+            MarkVarying(Store->getPointerOperand());
+      continue;
+    }
 
-  // The BBs that were found uniform.
-  std::vector<BasicBlock *> FoundUniforms;
+    auto *I = cast<Instruction>(V);
+    for (User *U : I->users())
+      MarkVarying(U);
+    if (auto *Store = dyn_cast<StoreInst>(I))
+      if (isa<AllocaInst>(Store->getPointerOperand()))
+        MarkVarying(Store->getPointerOperand());
 
-  // Condition c)
-#if LLVM_MAJOR >= 23
-  if (UncondBr || (CondBr && isUniform(F, CondBr->getCondition())) ||
-      (SwInst && isUniform(F, SwInst->getCondition()))) {
-#else
-  if ((BrInst && (!BrInst->isConditional() ||
-                  isUniform(F, BrInst->getCondition()))) ||
-      (SwInst && isUniform(F, SwInst->getCondition()))) {
-#endif
-    // This is a branch with a uniform condition, propagate the uniformity
-    // to the BB of interest.
-    for (unsigned suc = 0, end = Term->getNumSuccessors(); suc < end; ++suc) {
-      llvm::BasicBlock *Successor = Term->getSuccessor(suc);
-      // TODO: should we check that there are no divergent entries to this
-      // BB even though if the currently checked condition is uniform?
-      setUniform(F, Successor, true);
-      FoundUniforms.push_back(Successor);
+    if (!I->isTerminator() || I->getNumSuccessors() < 2)
+      continue;
+    // There is no block where the paths meet if they end in different ones.
+    const DomTreeNode *Node = PDT.getNode(I->getParent());
+    const DomTreeNode *IPDom = Node ? Node->getIDom() : nullptr;
+    const BasicBlock *Meet = IPDom ? IPDom->getBlock() : nullptr;
+    SmallPtrSet<BasicBlock *, 16> Visited;
+    SmallVector<BasicBlock *, 16> Paths(successors(I->getParent()));
+    while (!Paths.empty()) {
+      BasicBlock *BB = Paths.pop_back_val();
+      if (!Visited.insert(BB).second)
+        continue;
+      for (PHINode &Phi : BB->phis())
+        MarkVarying(&Phi);
+      if (BB == Meet)
+        continue;
+      MarkVarying(BB);
+      append_range(Paths, successors(BB));
     }
   }
 
-  // Condition b)
-  if (FoundUniforms.size() == 0) {
-    if (PDT.dominates(BB, PreviousUniformBB)) {
-      setUniform(F, BB, true);
-      FoundUniforms.push_back(BB);
-    }
-  }
-
-  /* Assume diverging. */
-  if (!isUniformityAnalyzed(F, BB))
-    setUniform(F, BB, false);
-
-  for (auto UniformBB : FoundUniforms) {
-
-    // Propagate the Uniform BB data downwards.
-    auto NextTerm = UniformBB->getTerminator();
-
-    for (unsigned Suc = 0, End = NextTerm->getNumSuccessors(); Suc < End;
-         ++Suc) {
-      llvm::BasicBlock *NextBB = NextTerm->getSuccessor(Suc);
-      if (!isUniformityAnalyzed(F, NextBB)) {
-        analyzeBBDivergence(F, NextBB, UniformBB, PDT);
-      }
-    }
+  for (BasicBlock &BB : F) {
+    setUniform(&F, &BB, !Varying.count(&BB));
+    for (PHINode &Phi : BB.phis())
+      if (!Varying.count(&Phi))
+        setUniform(&F, &Phi);
   }
 }
 
@@ -427,7 +439,8 @@ bool VariableUniformityAnalysisResult::isUniform(llvm::Function *F,
       setUniform(F, V, true);
       return true;
     }
-  } else if (llvm::CallInst *Call = dyn_cast<llvm::CallInst>(V)) {
+  } else if (llvm::CallInst *Call = dyn_cast<llvm::CallInst>(V);
+             Call != nullptr && !isUniformIfOperandsAre(*Call)) {
     auto Callee = Call->getCalledFunction();
     if (Callee == nullptr) {
       // Likely inline asm. Cannot analyze uniformity.
@@ -443,16 +456,8 @@ bool VariableUniformityAnalysisResult::isUniform(llvm::Function *F,
   }
 
   if (isa<llvm::PHINode>(V)) {
-    /* TODO: PHINodes need control flow analysis:
-       even if the values are uniform, the selected
-       value depends on the preceeding basic block which
-       might depend on the ID. Assume they are not uniform
-       for now in general and treat the loop iteration 
-       variable as a special case (set externally from a LoopPass). 
-
-       TODO: PHINodes can depend (indirectly or directly) on itself in loops 
-       so it would need infinite recursion checking.
-    */
+    /* The uniform ones have been set by analyzeDivergence() and
+       markInductionVariables(). */
     setUniform(F, V, false);
     return false;
   }

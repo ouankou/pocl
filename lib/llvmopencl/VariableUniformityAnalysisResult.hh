@@ -45,9 +45,7 @@ public:
                      llvm::PostDominatorTree &PDT);
   bool isUniform(llvm::Function *F, llvm::Value *V);
   void setUniform(llvm::Function *F, llvm::Value *V, bool isUniform = true);
-  void analyzeBBDivergence(llvm::Function *F, llvm::BasicBlock *BB,
-                           llvm::BasicBlock *PreviousUniformBB,
-                           llvm::PostDominatorTree &PDT);
+  void analyzeDivergence(llvm::Function &F, llvm::PostDominatorTree &PDT);
 
   bool shouldBePrivatized(llvm::Function *F, llvm::Value *Val);
   bool doFinalization(llvm::Module &M);
