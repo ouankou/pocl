@@ -311,10 +311,49 @@ int TestOutputDataDecomposition() {
     return EXIT_FAILURE;
 }
 
+// Release a sub-buffer and its parent while commands that use them can still
+// be running. The last command to finish frees them.
+int TestReleaseWithRunningCommands() {
+  try {
+    std::vector<cl::Platform> PlatformList;
+    cl::Platform::get(&PlatformList);
+
+    cl_context_properties cprops[] = {
+        CL_CONTEXT_PLATFORM, (cl_context_properties)(PlatformList[0])(), 0};
+    cl::Context Context(CL_DEVICE_TYPE_ALL, cprops);
+    cl::Device Device = Context.getInfo<CL_CONTEXT_DEVICES>()[0];
+    cl::CommandQueue Queue(Context, Device);
+
+    const size_t Align = Device.getInfo<CL_DEVICE_MEM_BASE_ADDR_ALIGN>();
+    const size_t Size = 16 * Align;
+
+    for (int i = 0; i < 300; ++i) {
+      cl::Buffer Buf(Context, CL_MEM_READ_WRITE, Size);
+      cl_buffer_region Region{4 * Align, Align};
+      cl::Buffer SubBuf =
+          Buf.createSubBuffer(0, CL_BUFFER_CREATE_TYPE_REGION, &Region);
+      void *Ptr = Queue.enqueueMapBuffer(Buf, CL_TRUE, CL_MAP_READ, 0, Size);
+      Queue.enqueueUnmapMemObject(Buf, Ptr);
+    }
+    Queue.finish();
+  } catch (cl::Error &err) {
+    std::cerr << "ERROR: " << err.what() << "(" << err.err() << ")"
+              << std::endl;
+    return EXIT_FAILURE;
+  }
+
+  printf("PASSED\n");
+  return EXIT_SUCCESS;
+}
+
 int main() {
 
   std::cout << "TestOutputDataDecomposition: ";
   if (TestOutputDataDecomposition() == EXIT_FAILURE)
+    return EXIT_FAILURE;
+
+  std::cout << "TestReleaseWithRunningCommands: ";
+  if (TestReleaseWithRunningCommands() == EXIT_FAILURE)
     return EXIT_FAILURE;
 
   CHECK_CL_ERROR(clUnloadCompiler());

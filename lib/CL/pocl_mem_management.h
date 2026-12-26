@@ -62,7 +62,9 @@ cl_event pocl_mem_manager_new_event ();
   (_cl_command_node*) calloc (1, sizeof (_cl_command_node))
 
 /* TODO: Should we free the migr_infos here or in the event? For user events
-   there are no commands. */
+   there are no commands.
+   The implicit sub-buffers go first: they are freed together with their parent
+   buffer, and releasing a sub-buffer of the user can free the parent. */
 #define pocl_mem_manager_free_command(cmd)                                    \
   if ((cmd))                                                                  \
     {                                                                         \
@@ -71,9 +73,18 @@ cl_event pocl_mem_manager_new_event ();
           POCL_MEM_FREE ((cmd)->sync.syncpoint.sync_point_wait_list);         \
         }                                                                     \
       pocl_buffer_migration_info *mi, *tmp;                                   \
+      LL_FOREACH ((cmd)->migr_infos, mi)                                      \
+        {                                                                     \
+          if (mi->buffer->implicit_sub_buffer)                                \
+            {                                                                 \
+              POname (clReleaseMemObject (mi->buffer));                       \
+              mi->buffer = NULL;                                              \
+            }                                                                 \
+        }                                                                     \
       LL_FOREACH_SAFE ((cmd)->migr_infos, mi, tmp)                            \
         {                                                                     \
-          POname (clReleaseMemObject (mi->buffer));                           \
+          if (mi->buffer)                                                     \
+            POname (clReleaseMemObject (mi->buffer));                         \
           POCL_MEM_FREE (mi);                                                 \
         }                                                                     \
     }                                                                         \
